@@ -1,0 +1,65 @@
+{
+  "name": "Second Life - Logging Road Overlay",
+  "dockerComposeFile": [
+    "../compose.yml"
+  ],
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "shutdownAction": "stopCompose",
+  "remoteUser": "vscode",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    }
+  },
+  "forwardPorts": [
+    5173,
+    8000,
+    "db:5432"
+  ],
+  "portsAttributes": {
+    "5173": {
+      "label": "Vite (frontend)"
+    },
+    "8000": {
+      "label": "FastAPI (backend)"
+    },
+    "db:5432": {
+      "label": "PostGIS"
+    }
+  },
+  "postCreateCommand": "{ [ -f .env ] || cp .env.example .env; } && uv pip install --python /opt/venv/bin/python -r backend/requirements.txt",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "dbaeumer.vscode-eslint",
+        "bradlc.vscode-tailwindcss",
+        "mtxr.sqltools",
+        "mtxr.sqltools-driver-pg"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/opt/venv/bin/python",
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true
+        },
+        "sqltools.connections": [
+          {
+            "name": "PostGIS (db)",
+            "driver": "PostgreSQL",
+            "server": "db",
+            "port": 5432,
+            "database": "secondlife",
+            "username": "postgres",
+            "password": "postgres"
+          }
+        ]
+      }
+    }
+  },
+  "remoteEnv": {
+    "PATH": "/opt/venv/bin:${containerEnv:PATH}"
+  }
+}
