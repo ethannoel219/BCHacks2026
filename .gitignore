@@ -1,0 +1,20 @@
+# Secrets / local config
+.env
+
+# Python / Node
+__pycache__/
+.venv/
+node_modules/
+dist/
+
+# Data: ignore contents, but keep the folder skeleton (.gitkeep) tracked
+data/raw/*
+!data/raw/*/
+data/raw/*/*
+!data/raw/*/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+
+# Small test fixtures stay tracked
+!data/fixtures/
+*.session.sql
