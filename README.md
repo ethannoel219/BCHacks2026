@@ -14,3 +14,4 @@ BCHacks2026/
 │   ├── pitch.md         # problem, solution, demo script
 │   └── api.md           # endpoints your frontend and backend agree on
 └── scripts/             # seed data, setup helpers
+
