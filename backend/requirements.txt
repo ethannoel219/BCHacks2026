@@ -8,3 +8,5 @@ shapely
 rasterio
 pyproj
 pydantic-settings
+pytest
+httpx
