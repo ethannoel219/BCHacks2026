@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import type { Map as MLMap, Marker, LngLatLike } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { MAP_STYLES, MAPTILER_KEY, styleUrl, type MapStyleKey } from "@/lib/mapStyles";
+import type { Place } from "@/lib/geocoding";
+import { useRoadsViewport } from "@/hooks/useRoadsViewport";
+import PlaceSearch from "@/components/PlaceSearch";
 
 type Pin = { lng: number; lat: number };
 
@@ -15,16 +18,19 @@ export default function RouteMap() {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MLMap | null>(null);
   const markerRef = useRef<Marker | null>(null);
+  const searchMarkerRef = useRef<Marker | null>(null);
+  const [map, setMap] = useState<MLMap | null>(null);
   const [styleKey, setStyleKey] = useState<MapStyleKey>("dark");
   const [pin, setPin] = useState<Pin | null>(null);
   const [showSheet, setShowSheet] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
 
   function flash(msg: string) {
     setToast(msg);
     window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 1800);
   }
+
+  useRoadsViewport(map, flash);
 
   function removePin() {
     markerRef.current?.remove();
@@ -53,6 +59,7 @@ export default function RouteMap() {
       });
       map = m;
       mapRef.current = m;
+      setMap(m);
 
       const placePin = (lng: number, lat: number) => {
         let marker = markerRef.current;
@@ -109,6 +116,7 @@ export default function RouteMap() {
     return () => {
       cancelled = true;
       markerRef.current = null;
+      searchMarkerRef.current = null;
       map?.remove();
       mapRef.current = null;
     };
@@ -119,27 +127,36 @@ export default function RouteMap() {
     mapRef.current?.setStyle(styleUrl(key));
   }
 
-  async function search(e: React.FormEvent) {
-    e.preventDefault();
-    const q = query.trim();
+  function getProximity(): [number, number] | null {
+    const c = mapRef.current?.getCenter();
+    return c ? [c.lng, c.lat] : null;
+  }
+
+  async function goToPlace(place: Place) {
+    const { Marker } = await import("maplibre-gl");
     const map = mapRef.current;
-    if (!q || !map) return;
-    const { lng, lat } = map.getCenter();
-    try {
-      const res = await fetch(
-        `https://api.maptiler.com/geocoding/${encodeURIComponent(q)}.json?key=${MAPTILER_KEY}&proximity=${lng},${lat}&limit=1`,
-      );
-      const data = await res.json();
-      const hit = data.features?.[0];
-      if (!hit) {
-        flash(`No place matches "${q}"`);
-        return;
-      }
-      if (hit.bbox) map.fitBounds(hit.bbox, { padding: 60, maxZoom: 15 });
-      else map.flyTo({ center: hit.center, zoom: 14 });
-    } catch {
-      flash("Search isn't available right now");
+    if (!map) return;
+
+    let marker = searchMarkerRef.current;
+    if (!marker) {
+      const el = document.createElement("div");
+      el.className = "search-dot";
+      marker = new Marker({ element: el });
+      searchMarkerRef.current = marker;
     }
+    marker.setLngLat(place.center).addTo(map);
+
+    // Leave room for the top bar + search field above and the pin sheet below.
+    if (place.bbox) {
+      map.fitBounds(place.bbox, { padding: { top: 120, right: 40, bottom: 80, left: 40 }, maxZoom: 14, duration: 1200 });
+    } else {
+      map.flyTo({ center: place.center, zoom: 12, duration: 1200 });
+    }
+  }
+
+  function clearSearchMarker() {
+    searchMarkerRef.current?.remove();
+    searchMarkerRef.current = null;
   }
 
   function locate() {
@@ -191,19 +208,7 @@ export default function RouteMap() {
         </select>
       </header>
 
-      <form className="search" onSubmit={search} role="search">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8F8F8F" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" />
-          <path d="M20 20l-3.5-3.5" />
-        </svg>
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search places"
-          aria-label="Search places"
-        />
-      </form>
+      <PlaceSearch getProximity={getProximity} onSelect={goToPlace} onClear={clearSearchMarker} />
 
       <div className="controls">
         <div className="ctl-group">
