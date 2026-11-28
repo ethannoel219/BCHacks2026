@@ -1,25 +1,29 @@
 const fs = require('fs');
-const { Readable } = require('stream');
-const { pipeline } = require('stream/promises');
 const { Pool } = require('pg');
-const { from: copyFrom } = require('pg-copy-streams');
 const { chain } = require('stream-chain');
 const { parser } = require('stream-json');
 const { pick } = require('stream-json/filters/Pick');
 const { streamArray } = require('stream-json/streamers/StreamArray');
 
 const GEOJSON_PATH = '/Users/conja/Desktop/Classes/Second-Year/Term 1/Hackathon/BCGW_02001F02_1795850715001_11204/FTEN_ROAD_SECTION_LINES_SVW.geojson';
+const PROGRESS_FILE = './geom_import_progress.json';
 
-const TABLE = 'public.road_segments';
-const ID_COLUMN = '"OBJECTID"';   // use objectid (no quotes) if the table column is lowercase
-const STAGING = 'public.road_geom_staging';
-const SOURCE_SRID = 4326;         // set to 3005 if the GeoJSON is in BC Albers
-const WRAP_MULTI = false;         // true only if your geom column is MultiLineString
+const TABLE = 'public.road_segments';   // schema.table
+const ID_COLUMN = 'OBJECTID';           // expected (capitalized) column names
+const GEOM_COLUMN = 'GEOM';
+const RENAME_TO_UPPERCASE = true;       // rename "geom"/"objectid" to the names above if needed
+const SOURCE_SRID = 4326;               // set to 3005 if the GeoJSON is in BC Albers
+const WRAP_MULTI = true;                // your column is MultiLineString
 
-const COPY_SEGMENT_SIZE = 5000;   // features per COPY
-const UPDATE_CHUNK_ROWS = 5000;   // rows per UPDATE statement
-const CONCURRENCY = 4;            // parallel UPDATE workers
+const BATCH_SIZE = 200;
+const CONCURRENCY = 2;                  // gentle on a small project
 const MAX_ATTEMPTS = 5;
+const DB_SIZE_LIMIT_MB = 450;           // abort if the database grows past this (free plan limit is 500)
+const SIZE_CHECK_EVERY_BATCHES = 25;
+const RESUME = true;                    // resume an interrupted run; a finished run starts fresh next time
+
+const ID = `"${ID_COLUMN}"`;
+const GEOM = `"${GEOM_COLUMN}"`;
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -32,7 +36,6 @@ const pool = new Pool({
 pool.on('error', (err) => {
   console.warn('Pool connection error (will reconnect):', err.code || err.message);
 });
-// No statement timeout on any connection this script opens.
 pool.on('connect', (client) => {
   client.query('SET statement_timeout = 0').catch(() => {});
 });
@@ -40,7 +43,7 @@ pool.on('connect', (client) => {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function isTransient(err) {
-  const codes = ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNREFUSED', '57P01', '08000', '08003', '08006'];
+  const codes = ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNREFUSED', '57P01', '57P03', '08000', '08003', '08006'];
   return codes.includes(err.code) || /Connection terminated|timeout/i.test(err.message || '');
 }
 
@@ -50,173 +53,169 @@ async function withRetry(label, fn) {
       return await fn();
     } catch (err) {
       if (!isTransient(err) || attempt >= MAX_ATTEMPTS) throw err;
-      const wait = attempt * 2000;
+      const wait = attempt * 3000;
       console.warn(`${label} failed (${err.code || err.message}); retry ${attempt}/${MAX_ATTEMPTS - 1} in ${wait / 1000}s...`);
       await sleep(wait);
     }
   }
 }
 
-const geomCore = `ST_Force2D(ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON(s.geojson), ${SOURCE_SRID}), 4326))`;
-const GEOM_EXPR = WRAP_MULTI ? `ST_Multi(${geomCore})` : geomCore;
+const quoteIdent = (name) => '"' + String(name).replace(/"/g, '""') + '"';
 
-// No cast on r.<ID_COLUMN> so Postgres can use an index on it.
-// (If that column is text rather than an integer type, this will error; tell me and I'll adjust.)
+// Makes sure the column exists with the expected capitalized name (renames it if allowed).
+async function ensureColumnName(wanted) {
+  const [schema, table] = TABLE.split('.');
+  const { rows } = await pool.query(
+    `SELECT column_name FROM information_schema.columns
+     WHERE table_schema = $1 AND table_name = $2 AND lower(column_name) = lower($3)`,
+    [schema, table, wanted]
+  );
+  if (!rows.length) throw new Error(`Column ${wanted} not found in ${TABLE}.`);
+  const actual = rows[0].column_name;
+  if (actual === wanted) return;
+  if (!RENAME_TO_UPPERCASE) {
+    throw new Error(`Column is named "${actual}" but "${wanted}" is expected. Set RENAME_TO_UPPERCASE = true or rename it yourself.`);
+  }
+  await pool.query(`ALTER TABLE ${TABLE} RENAME COLUMN ${quoteIdent(actual)} TO ${quoteIdent(wanted)}`);
+  console.log(`Renamed column "${actual}" -> "${wanted}".`);
+}
+
+const geomExpr = `ST_Force2D(ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON(s.geojson), ${SOURCE_SRID}), 4326))`;
+
+// Always overwrites GEOM (no COALESCE, no "only if NULL").
 const UPDATE_SQL = `
   UPDATE ${TABLE} r
-  SET geom = ${GEOM_EXPR}
-  FROM ${STAGING} s
-  WHERE s.objectid BETWEEN $1 AND $2
-    AND r.${ID_COLUMN} = s.objectid
-    AND r.geom IS NULL
+  SET ${GEOM} = ${WRAP_MULTI ? `ST_Multi(${geomExpr})` : geomExpr}
+  FROM unnest($1::bigint[], $2::text[]) AS s(objectid, geojson)
+  WHERE r.${ID} = s.objectid
 `;
 
-async function prepare() {
-  await pool.query(
-    `CREATE UNLOGGED TABLE IF NOT EXISTS ${STAGING} (objectid bigint PRIMARY KEY, geojson text NOT NULL)`
-  );
-  // Skip this if OBJECTID is already the primary key (a duplicate index is harmless but wasteful).
-  await pool.query(
-    `CREATE INDEX IF NOT EXISTS road_segments_objectid_idx ON ${TABLE} (${ID_COLUMN})`
-  );
+async function dbSizeMb() {
+  const { rows: [r] } = await pool.query('SELECT pg_database_size(current_database()) AS b');
+  return Number(r.b) / (1024 * 1024);
 }
 
-// A failed COPY inserts nothing, so retrying a segment is safe.
-async function copySegment(text) {
-  const client = await pool.connect();
+function loadCheckpoint() {
+  if (!RESUME || !fs.existsSync(PROGRESS_FILE)) return 0;
   try {
-    const copyStream = client.query(
-      copyFrom(`COPY ${STAGING} (objectid, geojson) FROM STDIN WITH (FORMAT csv)`)
-    );
-    await pipeline(Readable.from([text]), copyStream);
-    client.release();
-  } catch (err) {
-    client.release(true); // discard the broken connection
-    throw err;
-  }
+    const p = JSON.parse(fs.readFileSync(PROGRESS_FILE, 'utf8'));
+    const size = fs.statSync(GEOJSON_PATH).size;
+    if (p.file === GEOJSON_PATH && p.size === size && Number.isFinite(p.processed)) return p.processed;
+  } catch (_) { /* ignore a bad progress file */ }
+  return 0;
 }
 
-async function loadStaging() {
-  const { rows } = await pool.query(`SELECT objectid FROM ${STAGING}`);
-  const have = new Set(rows.map((r) => Number(r.objectid)));
-  console.log(`Staging already holds ${have.size} features (these will be skipped).`);
-
-  const stream = chain([
-    fs.createReadStream(GEOJSON_PATH),
-    parser(),
-    pick({ filter: 'features' }),
-    streamArray(),
-  ]);
-
-  let segment = [];
-  let inflight = null;
-  let read = 0, staged = 0, skippedBad = 0, skippedExisting = 0;
-
-  const sendSegment = async () => {
-    if (!segment.length) return;
-    const text = segment.join('');
-    segment = [];
-    if (inflight) await inflight; // one upload in flight while the next segment is parsed
-    const p = withRetry('COPY segment', () => copySegment(text));
-    p.catch(() => {});            // surfaced when awaited above/below
-    inflight = p;
-  };
-
-  for await (const { value: feature } of stream) {
-    read++;
-    const props = feature.properties || {};
-    const rawId = props.OBJECTID ?? props.objectid;
-    const id = Number(rawId);
-
-    if (rawId == null || !Number.isFinite(id) || !feature.geometry) { skippedBad++; continue; }
-    if (have.has(id)) { skippedExisting++; continue; } // already staged, or a duplicate in the file
-    have.add(id);
-
-    const json = JSON.stringify(feature.geometry).replace(/"/g, '""'); // CSV-quote the JSON
-    segment.push(`${id},"${json}"\n`);
-    staged++;
-
-    if (segment.length >= COPY_SEGMENT_SIZE) await sendSegment();
-    if (read % 20000 === 0) console.log(`Read ${read} features, staged ${staged} new...`);
-  }
-  await sendSegment();
-  if (inflight) await inflight;
-
-  console.log(`Load done: read ${read}, newly staged ${staged}, already staged/duplicate ${skippedExisting}, skipped (no id/geom) ${skippedBad}.`);
-}
-
-async function applyGeometries() {
-  const { rows } = await pool.query(`SELECT objectid FROM ${STAGING} ORDER BY objectid`);
-  const ids = rows.map((r) => Number(r.objectid));
-
-  const chunks = [];
-  for (let i = 0; i < ids.length; i += UPDATE_CHUNK_ROWS) {
-    chunks.push([ids[i], ids[Math.min(i + UPDATE_CHUNK_ROWS, ids.length) - 1]]);
-  }
-
-  let next = 0, done = 0, updated = 0, failed = false;
-
-  const worker = async () => {
-    while (!failed) {
-      const i = next++;
-      if (i >= chunks.length) return;
-      const [lo, hi] = chunks[i];
-      try {
-        const res = await withRetry(`UPDATE chunk ${i + 1}/${chunks.length}`, () =>
-          pool.query(UPDATE_SQL, [lo, hi])
-        );
-        updated += res.rowCount;
-        done++;
-        if (done % 10 === 0 || done === chunks.length) {
-          console.log(`Updated ${done}/${chunks.length} chunks (${updated} rows)...`);
-        }
-      } catch (err) {
-        failed = true;
-        throw err;
-      }
-    }
-  };
-
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  return updated;
+function saveCheckpoint(processed) {
+  fs.writeFileSync(PROGRESS_FILE, JSON.stringify({
+    file: GEOJSON_PATH,
+    size: fs.statSync(GEOJSON_PATH).size,
+    processed,
+  }));
 }
 
 async function main() {
   const t0 = Date.now();
   try {
-    await prepare();
-    await loadStaging();
-    console.log(`Load phase took ${((Date.now() - t0) / 1000).toFixed(0)}s. Applying geometries...`);
+    await ensureColumnName(ID_COLUMN);
+    await ensureColumnName(GEOM_COLUMN);
+    // Skip this if OBJECTID is already the primary key.
+    await pool.query(`CREATE INDEX IF NOT EXISTS road_segments_objectid_idx ON ${TABLE} (${ID})`);
 
-    const updated = await applyGeometries();
+    const startSize = await dbSizeMb();
+    console.log(`Database size: ${startSize.toFixed(0)} MB (abort limit ${DB_SIZE_LIMIT_MB} MB).`);
+    if (startSize > DB_SIZE_LIMIT_MB) {
+      throw new Error('Database is already above the size limit. Free space before running this.');
+    }
 
-    const { rows: [s] } = await pool.query(`
-      SELECT
-        (SELECT count(*) FROM ${STAGING}) AS staged,
-        (SELECT count(*) FROM ${STAGING} st
-           WHERE NOT EXISTS (SELECT 1 FROM ${TABLE} r WHERE r.${ID_COLUMN} = st.objectid)) AS not_in_table,
-        (SELECT count(*) FROM ${STAGING} st JOIN ${TABLE} r ON r.${ID_COLUMN} = st.objectid
-           WHERE r.geom IS NULL) AS still_null,
-        (SELECT count(*) FROM ${TABLE} WHERE geom IS NULL) AS table_missing
-    `);
+    const resumeFrom = loadCheckpoint();
+    if (resumeFrom > 0) console.log(`Resuming: skipping the first ${resumeFrom} features (already refreshed).`);
 
+    const stream = chain([
+      fs.createReadStream(GEOJSON_PATH),
+      parser(),
+      pick({ filter: 'features' }),
+      streamArray(),
+    ]);
+
+    let ids = [], geoms = [];
+    let read = 0, skippedBad = 0, sent = 0, updated = 0, batchSeq = 0;
+    const inflight = new Set();
+    let fatal = null;
+
+    // Checkpoint = the highest feature index where every earlier batch has finished.
+    const completed = new Map();
+    let nextToCommit = 0;
+    let checkpoint = resumeFrom;
+    const markDone = (seq, endIndex) => {
+      completed.set(seq, endIndex);
+      while (completed.has(nextToCommit)) {
+        checkpoint = completed.get(nextToCommit);
+        completed.delete(nextToCommit);
+        nextToCommit++;
+      }
+      saveCheckpoint(checkpoint);
+    };
+
+    const dispatch = async (params, seq, endIndex) => {
+      while (inflight.size >= CONCURRENCY) await Promise.race(inflight);
+      if (fatal) throw fatal;
+      const p = withRetry('UPDATE batch', () => pool.query(UPDATE_SQL, params))
+        .then((res) => { updated += res.rowCount; markDone(seq, endIndex); })
+        .catch((err) => { fatal = fatal || err; })
+        .finally(() => inflight.delete(p));
+      inflight.add(p);
+    };
+
+    const flush = async () => {
+      if (!ids.length) return;
+      const seq = batchSeq++;
+      const params = [ids, geoms];
+      sent += ids.length;
+      ids = []; geoms = [];
+
+      if (seq > 0 && seq % SIZE_CHECK_EVERY_BATCHES === 0) {
+        const size = await dbSizeMb();
+        if (size > DB_SIZE_LIMIT_MB) {
+          throw new Error(`Database size ${size.toFixed(0)} MB passed the ${DB_SIZE_LIMIT_MB} MB limit. Stopping to protect the project; rerun later to resume.`);
+        }
+      }
+      await dispatch(params, seq, read);
+    };
+
+    for await (const { value: feature } of stream) {
+      if (fatal) throw fatal;
+      read++;
+      if (read <= resumeFrom) continue;
+
+      const props = feature.properties || {};
+      const rawId = props.OBJECTID ?? props.objectid;
+      const id = Number(rawId);
+      if (rawId == null || !Number.isFinite(id) || !feature.geometry) { skippedBad++; continue; }
+
+      ids.push(id);
+      geoms.push(JSON.stringify(feature.geometry));
+
+      if (ids.length >= BATCH_SIZE) await flush();
+      if (read % 20000 === 0) console.log(`Read ${read} features, sent ${sent}, updated ${updated}...`);
+    }
+    await flush();
+    await Promise.all(inflight);
+    if (fatal) throw fatal;
+
+    const { rows: [t] } = await pool.query(
+      `SELECT count(*) AS total, count(*) FILTER (WHERE ${GEOM} IS NULL) AS missing_geom FROM ${TABLE}`
+    );
     console.log('--- Done ---');
-    console.log(`Rows updated this run:             ${updated}`);
-    console.log(`Features staged:                   ${s.staged}`);
-    console.log(`Staged IDs not found in table:     ${s.not_in_table}`);
-    console.log(`Staged IDs whose geom is still NULL: ${s.still_null}`);
-    console.log(`Table rows still missing geom:     ${s.table_missing}`);
+    console.log(`Features read: ${read}, skipped (no id/geometry): ${skippedBad}`);
+    console.log(`Features sent: ${sent}, rows updated: ${updated}, features with no matching row: ${sent - updated}`);
+    console.log(`Table rows: ${t.total}, still missing ${GEOM_COLUMN}: ${t.missing_geom}`);
+    console.log(`Database size now: ${(await dbSizeMb()).toFixed(0)} MB`);
     console.log(`Total time: ${((Date.now() - t0) / 1000).toFixed(0)}s`);
 
-    if (Number(s.still_null) === 0) {
-      await pool.query(`DROP TABLE IF EXISTS ${STAGING}`);
-      console.log('Staging table dropped.');
-    } else {
-      console.log(`Staging table kept for debugging; drop it with: DROP TABLE ${STAGING};`);
-    }
+    if (fs.existsSync(PROGRESS_FILE)) fs.unlinkSync(PROGRESS_FILE); // finished: next run starts fresh
   } catch (err) {
     console.error('Error during import:', err);
-    console.error('Safe to rerun: it resumes where it left off.');
+    console.error('If this was an interruption, rerun to resume from the last completed batch.');
     process.exitCode = 1;
   } finally {
     await pool.end();
