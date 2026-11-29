@@ -13,8 +13,15 @@ import PlaceSearch, { COORDS_PLACE_ID } from "@/components/PlaceSearch";
 import RoadDetails from "@/components/RoadDetails";
 import { SPLASH_SETTLE_MS } from "@/components/Splash";
 import { Icon, fmtDistance } from "@/components/ui";
+import DirectionsPanel, { type Which } from "@/components/DirectionsPanel";
+import RouteSheet from "@/components/RouteSheet";
+import { useRouteLayer } from "@/hooks/useRouteLayer";
+import { fetchRoute, haversine, type Endpoint, type RouteLeg, type RouteResult } from "@/lib/routing";
 
 type Pin = { lng: number; lat: number };
+type Mode = "explore" | "directions";
+
+const coordLabel = (lng: number, lat: number) => `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
 
 const KELOWNA: LngLatLike = [-119.475, 49.885];
 const HOLD_MS = 550;
@@ -64,10 +71,24 @@ export default function RouteMap() {
   const [selected, setSelected] = useState<RoadFeature | null>(null);
   const [sheetOpen, setSheetOpen] = useState(true);
 
+  // ---- directions (routing) ----
+  const [mode, setMode] = useState<Mode>("explore");
+  const [start, setStart] = useState<Endpoint | null>(null);
+  const [end, setEnd] = useState<Endpoint | null>(null);
+  const [picking, setPicking] = useState<Which | null>(null);
+  const [route, setRoute] = useState<RouteResult | null>(null);
+  const [routing, setRouting] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [routeAttempt, setRouteAttempt] = useState(0);
+  const startMarkerRef = useRef<Marker | null>(null);
+  const endMarkerRef = useRef<Marker | null>(null);
+  /** Press-and-hold goes here first; returns true if directions mode used the point. */
+  const holdRef = useRef<(lng: number, lat: number) => boolean>(() => false);
+
   // Latest values for map event handlers created once in the setup effect.
-  const live = useRef({ visibleRoads, statuses });
+  const live = useRef({ visibleRoads, statuses, mode });
   useEffect(() => {
-    live.current = { visibleRoads, statuses };
+    live.current = { visibleRoads, statuses, mode };
   });
 
   function flash(msg: string) {
@@ -87,6 +108,7 @@ export default function RouteMap() {
       setRoadsHint(zoomedOut ? "Zoom in to see logging roads" : truncated ? "Zoom in for more roads" : null);
     },
   });
+  useRouteLayer(map, mode === "directions" ? route : null, theme.casing);
 
   // Fetch the style previews up front so the picker never opens on empty boxes.
   useEffect(() => {
@@ -106,7 +128,9 @@ export default function RouteMap() {
     const map = mapRef.current;
     if (!map) return;
     const h = containerRef.current?.clientHeight ?? 800;
-    const padding = { top: 150, right: 56, bottom: Math.round(h * 0.45), left: 40 };
+    // Directions mode has a taller panel at the top (two fields instead of one search bar).
+    const top = live.current.mode === "directions" ? 200 : 150;
+    const padding = { top, right: 56, bottom: Math.round(h * 0.45), left: 40 };
     const camera = map.cameraForBounds(bounds, { padding, maxZoom });
     // Long roads would zoom out past where roads load; stay in and centre on the pin instead.
     if (focus && camera?.zoom != null && camera.zoom < ROADS_MIN_ZOOM) {
@@ -232,6 +256,12 @@ export default function RouteMap() {
         holdTimer = window.setTimeout(() => {
           ring.remove();
           const at = m.unproject([x, y]);
+          // In directions mode a hold sets the start or end instead of dropping the closest-roads pin.
+          if (holdRef.current(at.lng, at.lat)) {
+            navigator.vibrate?.(30);
+            justDropped = true;
+            return;
+          }
           placePin(at.lng, at.lat);
         }, HOLD_MS);
       });
@@ -285,6 +315,8 @@ export default function RouteMap() {
       cancelled = true;
       markerRef.current = null;
       searchMarkerRef.current = null;
+      startMarkerRef.current = null;
+      endMarkerRef.current = null;
       map?.remove();
       mapRef.current = null;
     };
@@ -339,6 +371,10 @@ export default function RouteMap() {
 
   /** Drop the pin where you are and find the closest roads. */
   function locate() {
+    if (mode === "directions") {
+      locateEndpoint("start");
+      return;
+    }
     if (!navigator.geolocation) {
       flash("Location isn't available on this device");
       return;
@@ -361,7 +397,159 @@ export default function RouteMap() {
     fitVisible(boundsOf([f]), 15);
   }
 
-  const showSheet = Boolean(pin || selected);
+  // ------------------------------------------------------------------ directions
+  function setEndpoint(which: Which, value: Endpoint | null) {
+    if (which === "start") setStart(value);
+    else setEnd(value);
+    setPicking(null);
+  }
+
+  // Hold on the map: fill the field the user asked for, else the first empty one, else the end.
+  useEffect(() => {
+    holdRef.current = (lng, lat) => {
+      if (mode !== "directions") return false;
+      setSelected(null);
+      setSheetOpen(true);
+      setEndpoint(picking ?? (!start ? "start" : "end"), { lng, lat, label: coordLabel(lng, lat) });
+      return true;
+    };
+  });
+
+  function enterDirections() {
+    setMenu(null);
+    setMode("directions");
+    setSheetOpen(true);
+    // A dropped pin becomes the start, so "closest roads" flows straight into "route from here".
+    if (pin && !start) setStart({ ...pin, label: "Dropped pin" });
+    markerRef.current?.remove();
+    markerRef.current = null;
+    setPin(null);
+    setNearest([]);
+    setNearestError(null);
+    setSelected(null);
+    clearSearchMarker();
+  }
+
+  function exitDirections() {
+    setMode("explore");
+    setStart(null);
+    setEnd(null);
+    setPicking(null);
+    setRoute(null);
+    setRouteError(null);
+    setSelected(null);
+  }
+
+  function locateEndpoint(which: Which) {
+    if (!navigator.geolocation) {
+      flash("Location isn't available on this device");
+      return;
+    }
+    flash("Finding your location…");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => setEndpoint(which, { lng: pos.coords.longitude, lat: pos.coords.latitude, label: "Your location" }),
+      () => flash("Couldn't get your location"),
+      { enableHighAccuracy: true, timeout: 15000 },
+    );
+  }
+
+  function swapEnds() {
+    setStart(end);
+    setEnd(start);
+  }
+
+  /** "Route here" from a road's details: end at the point on the road closest to the start (or pin, or map centre). */
+  function routeToRoad(f: RoadFeature) {
+    const c = mapRef.current?.getCenter();
+    const from = start ?? (pin ? { ...pin, label: "Dropped pin" } : null);
+    const ref: [number, number] = from ? [from.lng, from.lat] : c ? [c.lng, c.lat] : [0, 0];
+    const pts = coordsOf(f).map((p) => [p[0], p[1]] as [number, number]);
+    let best = pts[0];
+    for (const pt of pts) if (haversine(ref, pt) < haversine(ref, best)) best = pt;
+    const target: Endpoint = { lng: best[0], lat: best[1], label: f.properties.name || "Unnamed road" };
+    if (mode !== "directions") enterDirections();
+    if (from && !start) setStart(from);
+    setEnd(target);
+    setPicking(null);
+    setSelected(null);
+  }
+
+  // Ask for a route whenever both ends are set (or the user retries).
+  useEffect(() => {
+    if (mode !== "directions" || !start || !end) {
+      setRoute(null);
+      setRouteError(null);
+      setRouting(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    setRouting(true);
+    setRouteError(null);
+    setRoute(null);
+    fetchRoute(start, end, { signal: ctrl.signal })
+      .then((r) => {
+        if (ctrl.signal.aborted) return;
+        setRoute(r);
+        setSheetOpen(true);
+        fitVisible(r.bbox, 15);
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+        setRouteError(err instanceof Error ? err.message : "Couldn’t find a route.");
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setRouting(false);
+      });
+    return () => ctrl.abort();
+    // fitVisible only reads refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, start, end, routeAttempt]);
+
+  // A and B markers. Drag either one to move it.
+  useEffect(() => {
+    if (!map) return;
+    let cancelled = false;
+    (async () => {
+      const { Marker: MLMarker } = await import("maplibre-gl");
+      if (cancelled) return;
+      const sync = (ref: { current: Marker | null }, value: Endpoint | null, which: Which) => {
+        if (!value || mode !== "directions") {
+          ref.current?.remove();
+          ref.current = null;
+          return;
+        }
+        if (!ref.current) {
+          const el = document.createElement("div");
+          el.className = `route-end ${which}`;
+          el.textContent = which === "start" ? "A" : "B";
+          el.setAttribute("aria-hidden", "true");
+          const marker = new MLMarker({ element: el, draggable: true });
+          marker.on("dragend", () => {
+            const ll = marker.getLngLat();
+            setEndpoint(which, { lng: ll.lng, lat: ll.lat, label: coordLabel(ll.lng, ll.lat) });
+          });
+          ref.current = marker;
+        }
+        ref.current.setLngLat([value.lng, value.lat]).addTo(map);
+      };
+      sync(startMarkerRef, start, "start");
+      sync(endMarkerRef, end, "end");
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // setEndpoint only uses state setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, mode, start, end]);
+
+  function focusLeg(leg: RouteLeg) {
+    const xs = leg.coordinates.map((p) => p[0]);
+    const ys = leg.coordinates.map((p) => p[1]);
+    fitVisible([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], 15);
+  }
+
+  const directions = mode === "directions";
+  const showSheet = Boolean(directions || pin || selected);
 
   return (
     <>
@@ -391,6 +579,12 @@ export default function RouteMap() {
         </div>
         <div className="top-actions">
           <button
+            className={`top-btn ${directions ? "on" : ""}`} type="button" aria-label="Directions"
+            aria-pressed={directions} onClick={() => (directions ? exitDirections() : enterDirections())}
+          >
+            <Icon name="route" size={18} />
+          </button>
+          <button
             className={`top-btn ${menu === "roads" ? "on" : ""}`} type="button" aria-label="Road types"
             aria-expanded={menu === "roads"} onClick={() => setMenu((v) => (v === "roads" ? null : "roads"))}
           >
@@ -406,11 +600,31 @@ export default function RouteMap() {
         </div>
       </header>
 
-      <PlaceSearch getProximity={getProximity} onSelect={goToPlace} onClear={clearSearchMarker} />
+      {directions ? (
+        <DirectionsPanel
+          start={start}
+          end={end}
+          picking={picking}
+          onChange={setEndpoint}
+          onPickOnMap={setPicking}
+          onUseMyLocation={locateEndpoint}
+          onSwap={swapEnds}
+          onClose={exitDirections}
+          getProximity={getProximity}
+        />
+      ) : (
+        <PlaceSearch getProximity={getProximity} onSelect={goToPlace} onClear={clearSearchMarker} />
+      )}
 
-      {roadsHint && <span className="hint">{roadsHint}</span>}
+      {directions && picking ? (
+        <span className="hint dir-open pick-hint" role="status">
+          Press and hold the map to set the {picking === "start" ? "start (A)" : "end (B)"}
+        </span>
+      ) : (
+        roadsHint && <span className={`hint ${directions ? "dir-open" : ""}`}>{roadsHint}</span>
+      )}
 
-      <div className="controls">
+      <div className={`controls ${directions ? "dir-open" : ""}`}>
         <div className="ctl-group">
           <button className="ctl" type="button" aria-label="Zoom in" onClick={() => mapRef.current?.zoomIn()}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
@@ -420,7 +634,10 @@ export default function RouteMap() {
           </button>
         </div>
         <div className="ctl-group">
-          <button className="ctl" type="button" aria-label="Closest roads to my location" onClick={locate}>
+          <button
+            className="ctl" type="button" onClick={locate}
+            aria-label={directions ? "Start from my location" : "Closest roads to my location"}
+          >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l18-8-8 18-2-8z" /></svg>
           </button>
         </div>
@@ -464,7 +681,10 @@ export default function RouteMap() {
       )}
 
       {showSheet && (
-        <section className={`sheet ${sheetOpen ? "open" : ""}`} aria-label={selected ? "Road details" : "Closest roads"}>
+        <section
+          className={`sheet ${sheetOpen ? "open" : ""}`}
+          aria-label={selected ? "Road details" : directions ? "Directions" : "Closest roads"}
+        >
           <button
             className="handle" type="button" onClick={() => setSheetOpen((v) => !v)}
             aria-label={sheetOpen ? "Collapse" : "Expand"}
@@ -473,8 +693,20 @@ export default function RouteMap() {
             <RoadDetails
               key={selected.properties.road_id}
               road={selected}
-              onBack={nearest.length ? () => setSelected(null) : undefined}
+              onBack={nearest.length || directions ? () => setSelected(null) : undefined}
               onClose={() => setSelected(null)}
+              onRouteHere={() => routeToRoad(selected)}
+            />
+          ) : directions ? (
+            <RouteSheet
+              start={start}
+              end={end}
+              route={route}
+              routing={routing}
+              error={routeError}
+              onRetry={() => setRouteAttempt((n) => n + 1)}
+              onClose={exitDirections}
+              onFocusLeg={focusLeg}
             />
           ) : pin ? (
             <>

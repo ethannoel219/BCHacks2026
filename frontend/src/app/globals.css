@@ -203,6 +203,78 @@ button { font: inherit; color: inherit; }
 .review-top { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .reviews p { margin: 4px 0 0; font-size: 14px; }
 
+/* ---------- directions (routing) ---------- */
+/* Replaces the search bar: back button, Start (A) and End (B) fields, swap. */
+.dir { position: absolute; z-index: 7; top: calc(54px + var(--safe-t)); left: 12px; right: 12px; }
+.dir-card {
+  display: flex; align-items: center; gap: 4px; padding: 6px 4px;
+  background: var(--panel); border-radius: 14px; box-shadow: var(--shadow), 0 8px 24px rgba(0, 0, 0, .14);
+}
+.dir-back, .dir-swap, .dir-tool {
+  flex: none; width: 36px; height: 36px; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 10px; background: none; color: var(--mute); cursor: pointer;
+}
+.dir-back:hover, .dir-swap:hover:not(:disabled), .dir-tool:hover { background: var(--line); color: var(--ink); }
+.dir-swap:disabled { opacity: .35; cursor: default; }
+.dir-tool.on { background: var(--hl); color: #fff; }
+.dir-fields { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.dir-row { position: relative; display: flex; align-items: center; gap: 8px; }
+/* dotted line joining A and B, like a route on a map legend */
+.dir-dots { position: absolute; left: 9px; top: 29px; height: 16px; border-left: 2px dotted var(--mute); pointer-events: none; }
+.dir-mark {
+  flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%;
+  font-size: 11px; font-weight: 800; color: #fff; line-height: 1;
+}
+.dir-mark.start { background: var(--hl); }
+.dir-mark.end { background: #e5484d; }
+.dir-mark.mini { display: inline-grid; width: 16px; height: 16px; font-size: 9px; margin-right: 5px; vertical-align: -3px; }
+
+.field { position: relative; flex: 1; min-width: 0; height: 38px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 10px;
+  border-radius: 10px; background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.field:focus-within { outline: 2px solid var(--pin); outline-offset: 1px; }
+.dir-row.picking .field { outline: 2px dashed var(--hl); outline-offset: 1px; }
+/* 16px stops iPhones zooming in when the field is focused */
+.field input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 16px; text-overflow: ellipsis; }
+.field input::placeholder { color: var(--mute); font-size: 14px; }
+.field-list { top: 44px; z-index: 2; }
+
+.controls.dir-open { top: calc(150px + var(--safe-t)); }
+.hint.dir-open { top: calc(152px + var(--safe-t)); }
+.pick-hint { right: 64px; background: var(--hl); color: #fff; }
+
+/* A / B markers on the map (draggable) */
+.route-end {
+  width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%;
+  border: 2.5px solid #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .35);
+  font: 800 12px/1 var(--font-b); color: #fff; cursor: grab;
+}
+.route-end:active { cursor: grabbing; }
+.route-end.start { background: var(--hl); }
+.route-end.end { background: #e5484d; }
+
+/* Route sheet */
+.route-ends { margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route-arrow { margin: 0 8px; color: var(--mute); }
+.route-stats strong { font-variant-numeric: tabular-nums; }
+.note { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; padding: 9px 12px; border-radius: 10px; font-size: 13px; line-height: 1.4; }
+.note svg { flex: none; margin-top: 1px; }
+.preview-note { background: color-mix(in srgb, var(--hl) 14%, transparent); color: var(--ink); }
+.warn-note { background: color-mix(in srgb, #f97316 16%, transparent); color: var(--ink); }
+.warn-note svg { color: #f97316; }
+.route-offroad { margin: 0 0 4px; }
+.steps-title { margin: 12px 0 0; font-size: 15px; }
+.legs .dot { margin: 0 3px; }
+.leg-dash { flex: none; width: 15px; height: 0; border-top: 3px dashed var(--hl); }
+.route-here { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; background: var(--hl); color: #fff; }
+
+/* Loading placeholder while the route is found */
+.route-skeleton { display: grid; gap: 10px; margin-top: 12px; }
+.route-skeleton span { height: 14px; border-radius: 7px; background: color-mix(in srgb, var(--ink) 8%, transparent); animation: pulse 1.2s ease-in-out infinite; }
+.route-skeleton span:nth-child(2) { width: 80%; }
+.route-skeleton span:nth-child(3) { width: 60%; }
+@keyframes pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .route-skeleton span { animation: none; } }
+
 /* ---------- toast (top, so it never hides behind the sheet) ---------- */
 .toast {
   position: absolute; z-index: 9; left: 16px; right: 16px; top: calc(140px + var(--safe-t));

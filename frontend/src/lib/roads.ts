@@ -139,6 +139,13 @@ export async function fetchRoads(
   return { type: "FeatureCollection", features: collect(rows), truncated: first.total > rows.length };
 }
 
+/** Road features for a known set of OBJECTIDs, e.g. the segments a route used. Order is not preserved. */
+export async function fetchRoadsByIds(ids: number[], signal?: AbortSignal): Promise<RoadFeature[]> {
+  if (!ids.length) return [];
+  const res = await searchSegments({ object_ids: ids, limit: ids.length }, signal);
+  return collect(res.results);
+}
+
 /**
  * Closest roads to a point, nearest first, each with `distance_m`.
  * Searches 10 km first, then widens to 50 km if nothing is that close.

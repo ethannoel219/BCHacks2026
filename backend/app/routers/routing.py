@@ -33,8 +33,9 @@ _NODE_PRECISION: int = 6  # ~0.11m rounding key for shared junctions
 _MAX_SNAP_DISTANCE_M: float = 2_500.0
 _GRAPH_CACHE_TTL_S: float = 300.0  # Rebuild cached graph every 5 minutes
 
-# TODO: Update if your PostGIS table name is not `logging_routes`
-_ROUTES_TABLE: str = "logging_routes"
+# Matches the table segments.py queries (public.road_segments) so both routers
+# read the same data.
+_ROUTES_TABLE: str = "public.road_segments"
 
 
 @dataclass(frozen=True)
@@ -265,7 +266,7 @@ def _clean_line(coords: Any) -> list[tuple[float, float]]:
             try:
                 lon = float(pt[0])
                 lat = float(pt[1])
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 continue
             if _is_valid_lat_lon(lat, lon):
                 cleaned.append((lon, lat))

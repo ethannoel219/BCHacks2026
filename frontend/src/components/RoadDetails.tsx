@@ -16,9 +16,9 @@ function Stars({ value, size = 14 }: { value: number; size?: number }) {
   );
 }
 
-type Props = { road: RoadFeature; onBack?: () => void; onClose: () => void };
+type Props = { road: RoadFeature; onBack?: () => void; onClose: () => void; onRouteHere?: () => void };
 
-export default function RoadDetails({ road, onBack, onClose }: Props) {
+export default function RoadDetails({ road, onBack, onClose, onRouteHere }: Props) {
   const p = road.properties;
   const [reviews, setReviews] = useState<ReviewSummary | null>(null);
   const [writing, setWriting] = useState(false);
@@ -84,6 +84,12 @@ export default function RoadDetails({ road, onBack, onClose }: Props) {
           {STATUS_LABELS[status] ?? (status || "Unknown")}
         </span>
         {p.distance_m != null && <span>{fmtDistance(p.distance_m)} away</span>}
+        {onRouteHere && (
+          <button className="btn route-here" type="button" onClick={onRouteHere}>
+            <Icon name="route" size={15} />
+            Route here
+          </button>
+        )}
       </div>
 
       <div className="stats">
