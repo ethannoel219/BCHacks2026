@@ -5,8 +5,8 @@ import json
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from backend.app.db import get_db
-from backend.app.main import app
+from BCHacks2026.backend.app.database import get_db
+from BCHacks2026.backend.app.main2 import app
 
 from .conftest import TEST_BBOX, TEST_LAYER
 

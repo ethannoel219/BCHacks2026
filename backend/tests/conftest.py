@@ -9,8 +9,8 @@ from shapely.geometry import LineString, MultiLineString
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from backend.app.db import engine, get_db
-from backend.app.main import app
+from BCHacks2026.backend.app.database import engine, get_db
+from BCHacks2026.backend.app.main2 import app
 from backend.app.models import RoadSegment
 from backend.etl.load_roads import ensure_schema
 
