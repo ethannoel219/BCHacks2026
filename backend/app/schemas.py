@@ -1,52 +1,32 @@
-"""Pydantic models (used for OpenAPI docs and query-parameter handling)."""
-from __future__ import annotations
+"""Request body models (validated automatically by FastAPI/Pydantic)."""
+from typing import Optional
 
-from dataclasses import dataclass
-from typing import Any, Literal
-
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 
-class HealthResponse(BaseModel):
-    status: Literal["ok", "error"]
-    postgis: bool
+class BBox(BaseModel):
+    min_lon: float = Field(ge=-180, le=180)
+    min_lat: float = Field(ge=-90, le=90)
+    max_lon: float = Field(ge=-180, le=180)
+    max_lat: float = Field(ge=-90, le=90)
+
+    @model_validator(mode="after")
+    def check_order(self):
+        if self.min_lon >= self.max_lon or self.min_lat >= self.max_lat:
+            raise ValueError("bbox min values must be smaller than max values")
+        return self
 
 
-class RoadProperties(BaseModel):
-    external_id: str | None = None
-    road_name: str | None = None
-    source_layer: str
-    last_active_year: int | None = None
-    status: str | None = None
-    passability_tier: str
-    max_slope_pct: float | None = None
-    metadata_json: dict[str, Any] | None = None
+class NearPoint(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    radius_m: float = Field(gt=0, le=50_000)
 
 
-class RoadFeature(BaseModel):
-    type: Literal["Feature"] = "Feature"
-    id: int
-    geometry: dict[str, Any]
-    properties: RoadProperties
-
-
-class RoadFeatureCollection(BaseModel):
-    type: Literal["FeatureCollection"] = "FeatureCollection"
-    features: list[RoadFeature]
-    # True when more roads matched than `limit` allowed; zoom in or tighten filters.
-    truncated: bool = False
-
-
-@dataclass(frozen=True)
-class RoadFilters:
-    """Validated bbox + filters shared by /roads and /roads/export."""
-
-    min_lon: float
-    min_lat: float
-    max_lon: float
-    max_lat: float
-    min_year: int | None = None
-    max_year: int | None = None
-    passability_tier: tuple[str, ...] = ()
-    source_layer: tuple[str, ...] = ()
-    limit: int = 2000
+class SegmentSearch(BaseModel):
+    object_ids: Optional[list[int]] = Field(default=None, max_length=1000)
+    bbox: Optional[BBox] = None                                           # map viewport
+    near: Optional[NearPoint] = None                                      # within radius of a point
+    include_geometry: bool = False                                        # add GeoJSON of the line
+    limit: int = Field(default=100, ge=1, le=1000)
+    offset: int = Field(default=0, ge=0)
