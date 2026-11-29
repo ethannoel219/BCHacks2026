@@ -5,6 +5,20 @@ export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace
 
 export type RoadStatus = "ACTIVE" | "PENDING" | "RETIRED";
 
+/** Quality grade from the backend — an estimate from permit data, not a field survey. */
+export type RoadQuality = {
+  score: number;
+  grade: string;
+  permit_score?: number;
+  permit_grade?: string;
+  review_avg?: number | null;
+  review_count?: number;
+  confidence: string;
+  summary: string;
+  reasons: { points: number; label: string }[];
+  note: string;
+};
+
 /** What the frontend works with. Built from the backend's raw column names in `toRoad`. */
 export type RoadProps = {
   road_id: string;
@@ -22,6 +36,7 @@ export type RoadProps = {
   expiry_date: string | null;
   retirement_date: string | null;
   distance_m?: number;
+  quality?: RoadQuality | null;
 };
 
 type Geometry = { type: "LineString" | "MultiLineString"; coordinates: number[][] | number[][][] };
@@ -45,6 +60,7 @@ type SegmentRow = {
   EXPIRY_DT?: number | string | null;
   RETIRE_DT?: number | string | null;
   distance_m?: number;
+  quality?: RoadQuality | null;
   geometry?: Geometry | null;
 };
 type SearchResponse = { total: number; count: number; limit: number; offset: number; results: SegmentRow[] };
@@ -81,6 +97,7 @@ function toRoad(row: SegmentRow): RoadFeature | null {
       award_date: toDate(row.AWARD_DATE),
       expiry_date: toDate(row.EXPIRY_DT),
       retirement_date: toDate(row.RETIRE_DT),
+      quality: row.quality ?? null,
       ...(row.distance_m != null ? { distance_m: Math.round(row.distance_m) } : {}),
     },
   };

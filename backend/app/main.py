@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import config
 from .database import create_pool
-from .routers import segments, routing
+from .routers import reviews, segments, routing
 
 
 @asynccontextmanager
@@ -34,3 +34,4 @@ app.add_middleware(
 
 app.include_router(segments.router)
 app.include_router(routing.router)
+app.include_router(reviews.router)

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { RoadFeature } from "@/lib/roads";
-import { getReviews, postReview, type ReviewSummary } from "@/lib/reviews";
+import { confirmReview, flagReview, getReviews, postReview, type ReviewSummary } from "@/lib/reviews";
 import { OTHER_COLOR, STATUS_COLORS, STATUS_LABELS } from "@/lib/mapStyles";
 import { Icon, fmtDistance } from "@/components/ui";
 
@@ -46,6 +46,16 @@ export default function RoadDetails({ road, onBack, onClose, onRouteHere }: Prop
       setWriting(false);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function vote(reviewId: string, kind: "confirm" | "flag") {
+    try {
+      if (kind === "confirm") await confirmReview(p.road_id, reviewId);
+      else await flagReview(p.road_id, reviewId);
+      setReviews(await getReviews(p.road_id));
+    } catch {
+      // Offline or already voted: the list just stays as it is.
     }
   }
 
@@ -93,11 +103,36 @@ export default function RoadDetails({ road, onBack, onClose, onRouteHere }: Prop
       </div>
 
       <div className="stats">
-        {/* Quality score comes from the backend ranking algorithm once it exists. */}
-        <div><strong>—</strong><span>Quality</span></div>
+        <div>
+          <strong>{p.quality ? `${p.quality.grade} · ${p.quality.score}` : "—"}</strong>
+          <span>Quality</span>
+        </div>
         <div><strong>{reviews?.avg_rating ? reviews.avg_rating.toFixed(1) : "—"}</strong><span>Rating</span></div>
         <div><strong>{p.length_m ? fmtDistance(p.length_m) : "—"}</strong><span>Length</span></div>
       </div>
+
+      {p.quality && (
+        <div className="quality">
+          <p className="quality-summary">
+            Grade {p.quality.grade} — {p.quality.summary}. {p.quality.note}
+          </p>
+          {p.quality.review_count ? (
+            <p className="sub">
+              Permit grade {p.quality.permit_grade} ({p.quality.permit_score}) · community{" "}
+              {p.quality.review_avg?.toFixed(1)}/5 from {p.quality.review_count} review(s)
+            </p>
+          ) : null}
+          <ul className="quality-reasons">
+            {p.quality.reasons.map((r, i) => (
+              <li key={i}>
+                {r.label}
+                {r.points !== 0 && <span> ({r.points > 0 ? `+${r.points}` : r.points})</span>}
+              </li>
+            ))}
+          </ul>
+          <p className="sub">Confidence: {p.quality.confidence}</p>
+        </div>
+      )}
 
       <dl className="info">
         {info.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
@@ -150,6 +185,22 @@ export default function RoadDetails({ road, onBack, onClose, onRouteHere }: Prop
               <span className="sub">{new Date(r.created_at).toLocaleDateString()}</span>
             </div>
             {r.comment && <p>{r.comment}</p>}
+            <div className="review-actions">
+              <button
+                type="button" className="btn small" disabled={r.mine || r.confirmed_by_me}
+                onClick={() => vote(r.id, "confirm")}
+                title={r.mine ? "You wrote this review" : "I drove this too — this is accurate"}
+              >
+                ✓ Confirm{r.confirm_count ? ` (${r.confirm_count})` : ""}
+              </button>
+              <button
+                type="button" className="btn small" disabled={r.mine || r.flagged_by_me}
+                onClick={() => vote(r.id, "flag")}
+                title="Report this review — two flags hide it"
+              >
+                Flag{r.flagged_by_me ? "ged" : ""}
+              </button>
+            </div>
           </li>
         ))}
       </ul>

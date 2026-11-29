@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from .. import config
 from ..database import get_pool
+from ..quality import blend_with_reviews, score_road
 from ..schemas import SegmentSearch
 
 logger = logging.getLogger("road_api")
@@ -101,11 +102,39 @@ async def search_segments(
         logger.exception("Database unreachable")
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
+    # One query for all visible reviews, so the grade can blend them in.
+    # Confirmed reviews count double. Hidden (flagged) reviews are ignored.
+    review_stats: dict[int, tuple[float, int]] = {}
+    if rows:
+        try:
+            async with pool.acquire() as conn:
+                agg = await conn.fetch(
+                    """
+                    SELECT object_id,
+                           COUNT(*) AS n,
+                           SUM(rating * (1 + LEAST(confirm_count, 2)))::float
+                               / SUM(1 + LEAST(confirm_count, 2)) AS weighted_avg
+                    FROM public.road_reviews
+                    WHERE object_id = ANY($1::bigint[]) AND NOT hidden
+                    GROUP BY object_id
+                    """,
+                    [int(r["OBJECTID"]) for r in rows],
+                )
+            review_stats = {
+                int(r["object_id"]): (float(r["weighted_avg"]), int(r["n"])) for r in agg
+            }
+        except Exception:
+            logger.exception("Review aggregate failed; using permit grades only")
+            review_stats = {}
+
     results = []
     for row in rows:
         item = {k: v for k, v in dict(row).items() if k not in ("total_count", "geometry")}
         if body.include_geometry:
             item["geometry"] = json.loads(row["geometry"]) if row["geometry"] else None
+        permit = score_road(item)
+        avg, n = review_stats.get(int(row["OBJECTID"]), (None, 0))
+        item["quality"] = blend_with_reviews(permit, avg, n) if n else permit
         results.append(item)
 
     return {
