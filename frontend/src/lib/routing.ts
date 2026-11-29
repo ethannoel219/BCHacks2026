@@ -30,7 +30,9 @@ export type RouteResult = {
 
 export const ROAD_KMH = 30;
 export const FOOT_KMH = 4;
-const MAX_DISTANCE_M = 250_000;
+/** Keep in sync with _MAX_STRAIGHT_LINE_M in backend/app/routers/routing.py. */
+const MAX_DISTANCE_M = 150_000;
+const ROUTE_TIMEOUT_MS = 25_000;
 /** Below this, "snapped to the nearest road" isn't worth showing as its own connector leg. */
 const MIN_CONNECTOR_M = 5;
 
@@ -97,23 +99,43 @@ export async function fetchRoute(
     throw new Error("Start and end are the same place.");
   }
   if (haversine(startPt, endPt) > MAX_DISTANCE_M) {
-    throw new Error("Those points are too far apart. Try points within 250 km.");
+    throw new Error("Those points are too far apart. Try points within 150 km.");
   }
   if (!API_BASE_URL) {
     throw new Error("NEXT_PUBLIC_API_BASE_URL is not set, so directions aren't available yet.");
   }
 
-  const res = await fetch(`${API_BASE_URL}/route`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      start: { lat: start.lat, lon: start.lng },
-      end: { lat: end.lat, lon: end.lng },
-    }),
-    signal,
-  });
-  if (!res.ok) throw new Error(`/route failed (${res.status})`);
-  const body = (await res.json()) as RouteApiResponse;
+  // Give up after ROUTE_TIMEOUT_MS so a slow backend shows an error instead of spinning
+  // forever. Still respects the caller's signal (a new route request cancels this one).
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), ROUTE_TIMEOUT_MS);
+  const onCallerAbort = () => timeout.abort();
+  signal?.addEventListener("abort", onCallerAbort);
+
+  let body: RouteApiResponse;
+  try {
+    const res = await fetch(`${API_BASE_URL}/route`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        start: { lat: start.lat, lon: start.lng },
+        end: { lat: end.lat, lon: end.lng },
+      }),
+      signal: timeout.signal,
+    });
+    if (!res.ok) throw new Error(`Directions failed (server error ${res.status}).`);
+    body = (await res.json()) as RouteApiResponse;
+  } catch (err) {
+    // Caller cancelled (e.g. the user moved a pin): rethrow as-is so the UI ignores it.
+    if (signal?.aborted) throw err;
+    if (timeout.signal.aborted) {
+      throw new Error("Directions took too long. Try points closer together.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
+  }
   if (!body.found || !body.geometry) {
     throw new Error(body.message || "No route found between those points.");
   }
