@@ -3,31 +3,140 @@ import type { BBox } from "@/lib/geocoding";
 /** Base URL of the backend, no trailing slash. Empty means road loading is disabled. */
 export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/+$/, "");
 
-export type RoadFilters = {
-  minYear?: number;
-  maxYear?: number;
-  passabilityTier?: string;
-  sourceLayer?: string;
-  limit?: number;
+export type RoadStatus = "ACTIVE" | "PENDING" | "RETIRED";
+
+/** What the frontend works with. Built from the backend's raw column names in `toRoad`. */
+export type RoadProps = {
+  road_id: string;
+  object_id: number;
+  forest_file_id: string | null;
+  road_section_id: string | null;
+  name: string | null;
+  status: RoadStatus | string | null;
+  file_type: string | null;
+  client_name: string | null;
+  location: string | null;
+  district: string | null;
+  length_m: number | null;
+  award_date: string | null;
+  expiry_date: string | null;
+  retirement_date: string | null;
+  distance_m?: number;
 };
 
-export type RoadsCollection = { type: "FeatureCollection"; features: unknown[] };
+type Geometry = { type: "LineString" | "MultiLineString"; coordinates: number[][] | number[][][] };
+export type RoadFeature = { type: "Feature"; id: number; geometry: Geometry; properties: RoadProps };
+export type RoadsCollection = { type: "FeatureCollection"; features: RoadFeature[] };
 
-/** GET /roads for a viewport. Rejects with an AbortError if `signal` aborts. */
-export async function fetchRoads(bbox: BBox, signal: AbortSignal, filters: RoadFilters = {}): Promise<RoadsCollection> {
-  const params = new URLSearchParams({
-    min_lon: bbox[0].toFixed(5),
-    min_lat: bbox[1].toFixed(5),
-    max_lon: bbox[2].toFixed(5),
-    max_lat: bbox[3].toFixed(5),
+/** One row from POST /segments/search (column names as stored in the road_segments table). */
+type SegmentRow = {
+  OBJECTID: number;
+  FFID?: string | null;
+  RD_SECT_ID?: string | null;
+  RD_SCT_LEN?: number | string | null;
+  RD_SECT_NM?: string | null;
+  LIFE_ST_CD?: string | null;
+  FIL_TP_DSC?: string | null;
+  CLIENT_NM?: string | null;
+  LOCATION?: string | null;
+  GEO_DST_NM?: string | null;
+  FTRLNGTH?: number | string | null;
+  AWARD_DATE?: number | string | null;
+  EXPIRY_DT?: number | string | null;
+  RETIRE_DT?: number | string | null;
+  distance_m?: number;
+  geometry?: Geometry | null;
+};
+type SearchResponse = { total: number; count: number; limit: number; offset: number; results: SegmentRow[] };
+
+const num = (v: unknown) => (v == null || v === "" ? null : Number(v));
+
+/** The table stores dates as numbers like 19950501 or 20130227142912. Turn them into "1995-05-01". */
+function toDate(v: unknown): string | null {
+  const digits = v == null ? "" : String(v).replace(/\D/g, "");
+  if (digits.length < 8) return null;
+  return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`;
+}
+
+function toRoad(row: SegmentRow): RoadFeature | null {
+  if (!row.geometry) return null;
+  // FTRLNGTH is metres; RD_SCT_LEN is kilometres and is sometimes 0, so prefer FTRLNGTH.
+  const metres = num(row.FTRLNGTH) ?? (num(row.RD_SCT_LEN) != null ? num(row.RD_SCT_LEN)! * 1000 : null);
+  return {
+    type: "Feature",
+    id: row.OBJECTID,
+    geometry: row.geometry,
+    properties: {
+      road_id: String(row.OBJECTID),
+      object_id: row.OBJECTID,
+      forest_file_id: row.FFID ?? null,
+      road_section_id: row.RD_SECT_ID ?? null,
+      name: row.RD_SECT_NM?.trim() || null,
+      status: row.LIFE_ST_CD ?? null,
+      file_type: row.FIL_TP_DSC ?? null,
+      client_name: row.CLIENT_NM ?? null,
+      location: row.LOCATION ?? null,
+      district: row.GEO_DST_NM ?? null,
+      length_m: metres != null && metres > 0 ? Math.round(metres) : null,
+      award_date: toDate(row.AWARD_DATE),
+      expiry_date: toDate(row.EXPIRY_DT),
+      retirement_date: toDate(row.RETIRE_DT),
+      ...(row.distance_m != null ? { distance_m: Math.round(row.distance_m) } : {}),
+    },
+  };
+}
+
+async function searchSegments(body: Record<string, unknown>, signal?: AbortSignal): Promise<SearchResponse> {
+  const res = await fetch(`${API_BASE_URL}/segments/search`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ include_geometry: true, ...body }),
+    signal,
   });
-  if (filters.minYear !== undefined) params.set("min_year", String(filters.minYear));
-  if (filters.maxYear !== undefined) params.set("max_year", String(filters.maxYear));
-  if (filters.passabilityTier) params.set("passability_tier", filters.passabilityTier);
-  if (filters.sourceLayer) params.set("source_layer", filters.sourceLayer);
-  if (filters.limit !== undefined) params.set("limit", String(filters.limit));
+  if (!res.ok) throw new Error(`/segments/search failed (${res.status})`);
+  return (await res.json()) as SearchResponse;
+}
 
-  const res = await fetch(`${API_BASE_URL}/roads?${params}`, { signal });
-  if (!res.ok) throw new Error(`/roads failed (${res.status})`);
-  return (await res.json()) as RoadsCollection;
+const collect = (rows: SegmentRow[]): RoadFeature[] =>
+  rows.map(toRoad).filter((f): f is RoadFeature => f !== null);
+
+const PAGE = 1000; // backend maximum per request
+const MAX_PAGES = 4;
+
+/**
+ * Roads inside a map viewport. Fetches extra pages in parallel when there are more than
+ * one page's worth, up to MAX_PAGES. `truncated` is true when some roads were left out.
+ */
+export async function fetchRoads(
+  bbox: BBox,
+  signal: AbortSignal,
+): Promise<RoadsCollection & { truncated: boolean }> {
+  const box = { min_lon: bbox[0], min_lat: bbox[1], max_lon: bbox[2], max_lat: bbox[3] };
+  const first = await searchSegments({ bbox: box, limit: PAGE }, signal);
+  const pages = Math.min(Math.ceil(first.total / PAGE), MAX_PAGES);
+  const rest = await Promise.all(
+    Array.from({ length: pages - 1 }, (_, i) =>
+      searchSegments({ bbox: box, limit: PAGE, offset: (i + 1) * PAGE }, signal),
+    ),
+  );
+  const rows = [first, ...rest].flatMap((r) => r.results);
+  return { type: "FeatureCollection", features: collect(rows), truncated: first.total > rows.length };
+}
+
+/**
+ * Closest roads to a point, nearest first, each with `distance_m`.
+ * Searches 10 km first, then widens to 50 km if nothing is that close.
+ * Status filtering happens here because the backend doesn't filter by status (yet).
+ */
+export async function fetchNearestRoads(
+  lon: number,
+  lat: number,
+  { limit = 5, statuses }: { limit?: number; statuses?: string[] } = {},
+): Promise<RoadFeature[]> {
+  for (const radius_m of [10_000, 50_000]) {
+    const res = await searchSegments({ near: { lon, lat, radius_m }, limit: 50 });
+    const roads = collect(res.results).filter((f) => !statuses || statuses.includes(String(f.properties.status)));
+    if (roads.length) return roads.slice(0, limit);
+  }
+  return [];
 }
