@@ -1,49 +1,31 @@
-"""Application settings, loaded from environment variables / `.env`."""
-from __future__ import annotations
-
-from functools import lru_cache
+"""Settings, read once from environment variables (and the .env file next to /app)."""
+import os
+import re
 from pathlib import Path
 
-from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from dotenv import load_dotenv
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-# Matches Vercel preview/production deployments, e.g. https://second-life-git-feat-x-team.vercel.app
-DEFAULT_VERCEL_REGEX = r"https://([a-z0-9-]+\.)*vercel\.app"
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        # Later files win; real environment variables always win over both.
-        env_file=(REPO_ROOT / ".env", REPO_ROOT / "backend" / ".env"),
-        env_file_encoding="utf-8",
-        extra="ignore",
-    )
-
-    # e.g. postgresql+psycopg://user:pass@db:5432/postgres  (local PostGIS container or Supabase)
-    database_url: str
-    # Comma-separated list of allowed browser origins. Use "*" to allow everything.
-    cors_origins: str = "http://localhost:5173"
-    # Extra regex for preview deployments. Set CORS_ORIGIN_REGEX="" to disable.
-    cors_origin_regex: str = DEFAULT_VERCEL_REGEX
-
-    @field_validator("database_url")
-    @classmethod
-    def _use_psycopg3_driver(cls, v: str) -> str:
-        # Supabase/Heroku-style URLs ("postgres://", "postgresql://") would make SQLAlchemy
-        # look for psycopg2. We ship psycopg 3, so pin the driver explicitly.
-        for prefix in ("postgres://", "postgresql://"):
-            if v.startswith(prefix):
-                return "postgresql+psycopg://" + v[len(prefix):]
-        return v
-
-    @property
-    def cors_origin_list(self) -> list[str]:
-        # Browsers send Origin without a trailing slash, so normalise "http://x.com/" -> "http://x.com".
-        return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+def _clean_url(url: str) -> str:
+    # asyncpg accepts only postgresql:// or postgres://, so drop any "+driver" suffix
+    # (e.g. postgresql+psycopg:// from SQLAlchemy-style URLs).
+    return re.sub(r"^postgres(?:ql)?\+\w+://", "postgresql://", url)
 
 
-@lru_cache
-def get_settings() -> Settings:
-    return Settings()  # type: ignore[call-arg]
+DATABASE_URL = _clean_url(os.environ["DATABASE_URL"])
+DB_POOL_MAX = int(os.getenv("DB_POOL_MAX", "5"))
+
+# Origins allowed to call the API from a browser (comma-separated). Set to your real domain in production.
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://localhost:5173,http://localhost:5500",
+    ).split(",")
+    if o.strip()
+]
+
+# When 1, database error details are returned in responses. Development only.
+API_DEBUG = os.getenv("API_DEBUG") == "1"
