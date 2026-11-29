@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import math
 from typing import Any
 
 import asyncpg
@@ -24,7 +25,17 @@ BASE_COLUMNS = f"""
     {ID} AS "OBJECTID",
     "FFID",
     "RD_SECT_ID",
-    "RD_SCT_LEN"
+    "RD_SCT_LEN",
+    "RD_SECT_NM",
+    "LIFE_ST_CD",
+    "FIL_TP_DSC",
+    "CLIENT_NM",
+    "LOCATION",
+    "GEO_DST_NM",
+    "FTRLNGTH",
+    "AWARD_DATE",
+    "EXPIRY_DT",
+    "RETIRE_DT"
 """
 
 
@@ -58,6 +69,11 @@ async def search_segments(
     if body.near:
         n = body.near
         point = f"ST_SetSRID(ST_MakePoint({p(n.lon)}::float8, {p(n.lat)}::float8), 4326)::geography"
+        # Box pre-filter in degrees so the GIST index on GEOM is used; the ::geography
+        # ST_DWithin below can't use it and scans every row on its own (~25 s vs <1 s).
+        # 1 degree of longitude shrinks with latitude, so divide by cos(lat) (generous box).
+        deg = n.radius_m / 111_000 / max(math.cos(math.radians(n.lat)), 0.01)
+        where.append(f"{GEOM} && ST_Expand(({point})::geometry, {p(deg)}::float8)")
         where.append(f"ST_DWithin({GEOM}::geography, {point}, {p(n.radius_m)}::float8)")
         select_extra += f", ST_Distance({GEOM}::geography, {point}) AS distance_m"
         order_by = f"distance_m, {ID}"
