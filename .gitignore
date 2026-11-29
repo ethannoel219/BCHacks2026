@@ -18,3 +18,5 @@ data/processed/*
 # Small test fixtures stay tracked
 !data/fixtures/
 *.session.sql
+.vercel
+.env*
