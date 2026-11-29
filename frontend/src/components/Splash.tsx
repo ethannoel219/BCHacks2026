@@ -4,6 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const DURATION_MS = 4600;
 const MARK_SIZE = 56;
+/** When the compass has finished drawing (28% of the timeline). Starting the map before this makes the animation stutter. */
+export const SPLASH_SETTLE_MS = 1300;
 
 export default function Splash() {
   const [done, setDone] = useState(false);

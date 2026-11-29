@@ -78,19 +78,36 @@ button { font: inherit; color: inherit; }
 .search-item-sub { font-size: 12px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .search-status { padding: 12px; font-size: 13px; color: var(--soft); }
 
-/* ---------- status filter chips ---------- */
-.chips {
-  position: absolute; z-index: 6; top: calc(102px + var(--safe-t)); left: 16px; right: 60px;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+/* ---------- top-right buttons: road types + map style ---------- */
+.top-actions { display: flex; gap: 6px; }
+.top-btn {
+  position: relative; width: 34px; height: 34px; display: grid; place-items: center; padding: 0;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); cursor: pointer;
 }
-.chip {
-  display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px;
-  border: 0; border-radius: 15px; background: var(--panel); box-shadow: var(--shadow);
-  color: var(--mute); font-size: 13px; font-weight: 500; cursor: pointer;
+.top-btn.on { background: var(--hl); border-color: var(--hl); color: #fff; }
+.top-badge { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--hl); box-shadow: 0 0 0 2px var(--panel); }
+.top-btn.on .top-badge { background: #fff; box-shadow: none; }
+.top-menu {
+  position: absolute; z-index: 8; right: 12px; top: calc(50px + var(--safe-t));
+  padding: 10px; border-radius: 14px; background: var(--panel); box-shadow: var(--shadow), 0 8px 24px rgba(0, 0, 0, .18);
 }
-.chip.on { color: var(--ink); }
-.chip:not(.on) .dot { background: transparent !important; box-shadow: inset 0 0 0 1.5px var(--mute); }
-.hint { padding: 3px 9px; border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); font-size: 11px; color: var(--mute); }
+.menu-title { margin: 2px 4px 6px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--mute); }
+.road-menu { width: 200px; display: flex; flex-direction: column; }
+.road-toggle {
+  display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 8px; border: 0; border-radius: 9px;
+  background: none; font-size: 14px; font-weight: 500; color: var(--mute); cursor: pointer; text-align: left;
+}
+.road-toggle:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.road-toggle.on { color: var(--ink); }
+.road-toggle:not(.on) .dot { background: transparent !important; box-shadow: inset 0 0 0 1.5px var(--mute); }
+.road-toggle-label { flex: 1; }
+.check { width: 16px; color: var(--hl); font-weight: 700; text-align: center; }
+
+.hint {
+  position: absolute; z-index: 5; top: calc(104px + var(--safe-t)); left: 16px;
+  padding: 5px 11px; border-radius: 12px; background: var(--panel); box-shadow: var(--shadow);
+  font-size: 12px; font-weight: 500; color: var(--soft); pointer-events: none;
+}
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; }
 
 /* ---------- map controls ---------- */
@@ -103,29 +120,19 @@ button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--pin); outline-offset: 2px; }
 
 /* map style picker */
-.layer-menu {
-  position: absolute; z-index: 8; right: 60px; top: calc(102px + var(--safe-t));
-  display: flex; gap: 8px; padding: 10px; border-radius: 14px; background: var(--panel); box-shadow: var(--shadow);
+.layer-menu { display: flex; gap: 8px; }
+.layer {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0; border: 0; background: none;
+  font-size: 12px; font-weight: 500; color: var(--mute); cursor: pointer;
 }
-.layer { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 0; border: 0; background: none; font-size: 12px; font-weight: 500; color: var(--mute); cursor: pointer; }
-.layer.on { color: var(--ink); }
-.swatch { width: 60px; height: 44px; border-radius: 9px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .1); }
+.layer:hover .swatch { transform: translateY(-1px); }
+.layer.on { color: var(--ink); font-weight: 600; }
+.swatch {
+  width: 62px; height: 62px; border-radius: 12px;
+  background-color: var(--line); background-size: 180%; background-position: 0% 45%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); transition: transform .12s ease;
+}
 .layer.on .swatch { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--hl); }
-.swatch-terrain {
-  background:
-    repeating-radial-gradient(circle at 70% 60%, transparent 0 7px, rgba(120, 100, 60, .25) 7px 8px),
-    linear-gradient(135deg, #dfe9cc, #b8cc95 55%, #ece5cf);
-}
-.swatch-light {
-  background:
-    linear-gradient(25deg, transparent 46%, #d4d4d8 46% 54%, transparent 54%),
-    linear-gradient(115deg, transparent 47%, #e4e4e7 47% 52%, transparent 52%), #f7f7f8;
-}
-.swatch-dark {
-  background:
-    linear-gradient(25deg, transparent 46%, #3f3f46 46% 54%, transparent 54%),
-    linear-gradient(115deg, transparent 47%, #333 47% 52%, transparent 52%), #1a1a1a;
-}
 
 /* ---------- bottom sheet: closest roads + road details ---------- */
 .sheet {
@@ -145,6 +152,12 @@ button { font: inherit; color: inherit; }
 .icon-btn:hover { background: var(--line); color: var(--ink); }
 .sub { margin: 0; color: var(--mute); font-size: 13px; }
 .finding { padding: 14px 0 4px; }
+.sheet-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sheet-error .sub { margin: 0; }
+.retry {
+  flex-shrink: 0; height: 32px; padding: 0 14px; border: 1px solid var(--line, rgba(0, 0, 0, .15)); border-radius: 10px;
+  background: transparent; color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
 
 .results { list-style: none; margin: 6px 0 0; padding: 0; }
 .results li + li { border-top: 1px solid var(--line); }
@@ -200,16 +213,38 @@ button { font: inherit; color: inherit; }
 .search-dot { width: 14px; height: 14px; border-radius: 50%; background: rgba(59, 130, 246, .35); border: 2px solid var(--pin); box-shadow: 0 0 0 5px rgba(59, 130, 246, .15); pointer-events: none; }
 
 /* ---------- dropped pin ---------- */
-.pin { position: relative; width: 22px; height: 34px; cursor: pointer; }
-.pin-head { position: absolute; left: 3px; top: 0; width: 16px; height: 16px; border-radius: 50%; background: #dc2626; border: 2.5px solid #fff; }
-.pin-stem { position: absolute; left: 10px; top: 15px; width: 2px; height: 17px; border-radius: 1px; background: #18181b; }
-.pin-shadow { position: absolute; left: 5px; bottom: -2px; width: 12px; height: 4px; border-radius: 50%; background: rgba(0, 0, 0, .45); }
-.pin.drop .pin-head, .pin.drop .pin-stem { animation: pinDrop .28s cubic-bezier(.2, .8, .3, 1.2); }
-@keyframes pinDrop { from { transform: translateY(-14px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+.pin { width: 30px; height: 39px; cursor: pointer; }
+.pin-svg { display: block; overflow: visible; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .3)); }
+.pin-shadow { fill: rgba(0, 0, 0, .35); }
+.pin-body, .pin-shadow { transform-box: fill-box; transform-origin: 50% 100%; }
+.pin.drop .pin-body { animation: pinDrop .42s cubic-bezier(.3, 1.5, .5, 1); }
+.pin.drop .pin-shadow { animation: pinShadow .42s ease-out; }
+@keyframes pinDrop {
+  0% { transform: translateY(-22px) scale(.9); opacity: 0; }
+  60% { transform: translateY(0) scale(1.06, .94); opacity: 1; }
+  100% { transform: translateY(0) scale(1); }
+}
+@keyframes pinShadow { from { transform: scale(.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 
-.maplibregl-ctrl-attrib { font-size: 10px; }
-.app .maplibregl-ctrl-attrib { background: var(--panel); color: var(--mute); }
-.app .maplibregl-ctrl-attrib a { color: var(--mute); }
+/* Fills while you press and hold; the pin drops when it's full. */
+.hold-ring {
+  position: absolute; z-index: 2; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%;
+  pointer-events: none; border: 2.5px solid rgba(229, 72, 77, .9);
+  background: radial-gradient(circle, rgba(229, 72, 77, .35) 0 40%, rgba(229, 72, 77, .12) 41% 100%);
+  animation: holdFill .55s linear forwards;
+}
+@keyframes holdFill {
+  0%, 18% { transform: scale(.35); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* Map credit, required by MapTiler's terms. */
+.credit {
+  position: absolute; z-index: 4; left: 8px; bottom: calc(6px + var(--safe-b)); margin: 0;
+  padding: 1px 6px; border-radius: 6px; font-size: 9px; line-height: 1.5;
+  background: color-mix(in srgb, var(--panel) 70%, transparent); color: var(--mute);
+}
+.credit a { color: inherit; text-decoration: none; }
 
 /* The splash is always dark, whatever map style is picked. */
 .stage { --bg: #1f1f1f; --ink: #f5f5f5; --soft: #a3a3a3; color: var(--ink); }
@@ -226,7 +261,7 @@ button { font: inherit; color: inherit; }
 }
 .lock {
   --dx: 0px; --dy: 0px; --s: 1;
-  display: flex; align-items: center; gap: 21px; transform-origin: 0 0;
+  display: flex; align-items: center; gap: 21px; transform-origin: 0 0; will-change: transform;
   animation: dock 4.6s linear forwards;
 }
 .mk { display: block; width: 56px; height: 56px; overflow: visible; flex-shrink: 0; }
@@ -261,6 +296,6 @@ button { font: inherit; color: inherit; }
 
 @media (prefers-reduced-motion: reduce) {
   .stage { display: none; }
-  .pin.drop .pin-head, .pin.drop .pin-stem { animation: none; }
+  .pin.drop .pin-body, .pin.drop .pin-shadow, .hold-ring { animation: none; }
   .search-spinner { animation-duration: 1.6s; }
 }

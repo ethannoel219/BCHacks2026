@@ -86,7 +86,15 @@ function toRoad(row: SegmentRow): RoadFeature | null {
   };
 }
 
+/** Thrown when NEXT_PUBLIC_API_BASE_URL isn't set, so the UI can say so instead of "no roads". */
+export class RoadsNotConfiguredError extends Error {
+  constructor() {
+    super("NEXT_PUBLIC_API_BASE_URL is not set");
+  }
+}
+
 async function searchSegments(body: Record<string, unknown>, signal?: AbortSignal): Promise<SearchResponse> {
+  if (!API_BASE_URL) throw new RoadsNotConfiguredError();
   const res = await fetch(`${API_BASE_URL}/segments/search`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -101,7 +109,8 @@ const collect = (rows: SegmentRow[]): RoadFeature[] =>
   rows.map(toRoad).filter((f): f is RoadFeature => f !== null);
 
 const PAGE = 1000; // backend maximum per request
-const MAX_PAGES = 4;
+/** Caps how many roads one view draws; more than this makes the map stutter on phones. */
+const MAX_PAGES = 2;
 
 /**
  * Roads inside a map viewport. Fetches extra pages in parallel when there are more than
