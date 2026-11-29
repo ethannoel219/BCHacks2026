@@ -39,7 +39,8 @@ button { font: inherit; color: inherit; }
   body { background: #111111; }
   .app {
     inset: auto; top: 50%; left: 50%; transform: translate(-50%, -50%);
-    width: 390px; height: min(844px, calc(100dvh - 32px));
+    /* vh first: browsers without dvh would otherwise drop the height entirely and give the map 0px. */
+    width: 390px; height: min(844px, calc(100vh - 32px)); height: min(844px, calc(100dvh - 32px));
     border-radius: 28px; border: 1px solid #2a2a2a;
   }
 }
