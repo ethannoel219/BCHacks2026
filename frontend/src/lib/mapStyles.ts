@@ -1,19 +1,25 @@
 export const MAPTILER_KEY = process.env.NEXT_PUBLIC_MAPTILER_KEY ?? "";
 
 /**
- * The three map modes. `ui` switches the whole interface light/dark to match.
+ * The map modes. `ui` switches the whole interface light/dark to match.
  * `casing` is the thin outline under road lines so they stand out from the basemap.
  */
 export const MAP_STYLES = {
   terrain: { label: "Terrain", id: "outdoor-v2", ui: "light", casing: "#FFFFFF" },
-  light: { label: "Light", id: "streets-v2-light", ui: "light", casing: "#FFFFFF" },
-  dark: { label: "Dark", id: "streets-v2-dark", ui: "dark", casing: "#0A0A0A" },
+  light: { label: "Light", id: "streets-v2", ui: "light", casing: "#FFFFFF" },
+  dark: { label: "Dark", id: "outdoor-v2-dark", ui: "dark", casing: "#0A0A0A" },
+  satellite: { label: "Satellite", id: "hybrid", ui: "dark", casing: "#0A0A0A" },
 } as const;
 
 export type MapStyleKey = keyof typeof MAP_STYLES;
 
 export function styleUrl(key: MapStyleKey) {
   return `https://api.maptiler.com/maps/${MAP_STYLES[key].id}/style.json?key=${MAPTILER_KEY}`;
+}
+
+/** A real map tile of Kelowna and the lake in this style, used as its preview in the style picker. */
+export function previewUrl(key: MapStyleKey) {
+  return `https://api.maptiler.com/maps/${MAP_STYLES[key].id}/256/11/344/695.png?key=${MAPTILER_KEY}`;
 }
 
 /** Road status colours, from the splash-screen palette. */

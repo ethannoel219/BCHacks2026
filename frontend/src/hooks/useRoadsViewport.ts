@@ -4,10 +4,11 @@ import type { BBox } from "@/lib/geocoding";
 import { API_BASE_URL, fetchRoads, type RoadFeature, type RoadsCollection } from "@/lib/roads";
 import { HIGHLIGHT, OTHER_COLOR, STATUS_COLORS } from "@/lib/mapStyles";
 
-export const ROADS_LAYER = "roads-line";
+/** Layers you can tap. */
+export const ROAD_LAYERS = ["roads-line"];
 const DEBOUNCE_MS = 300;
-/** Below this zoom the viewport covers too much of the province to be worth requesting. */
-const MIN_ZOOM = 9;
+/** Roads load from this zoom in; further out the view holds too many to draw smoothly. */
+export const ROADS_MIN_ZOOM = 10;
 const EMPTY: RoadsCollection = { type: "FeatureCollection", features: [] };
 
 type GeoData = Parameters<GeoJSONSource["setData"]>[0];
@@ -19,8 +20,8 @@ const statusColor: ExpressionSpecification = [
   "RETIRED", STATUS_COLORS.RETIRED,
   OTHER_COLOR,
 ];
-const widthBy = (z9: number, z15: number): ExpressionSpecification =>
-  ["interpolate", ["linear"], ["zoom"], 9, z9, 15, z15];
+const widthBy = (z10: number, z15: number): ExpressionSpecification =>
+  ["interpolate", ["linear"], ["zoom"], 10, z10, 15, z15];
 const ROUND = { "line-cap": "round", "line-join": "round" } as const;
 
 type Options = {
@@ -33,8 +34,8 @@ type Options = {
   /** The road open in the details sheet, drawn solid blue. */
   selected: RoadFeature | null;
   onError?: (message: string) => void;
-  /** Called after each load: the roads now on screen and whether some were left out. */
-  onLoaded?: (roads: RoadFeature[], truncated: boolean) => void;
+  /** Called after each load with the roads in view. `zoomedOut` means none were requested. */
+  onLoaded?: (roads: RoadFeature[], state: { truncated: boolean; zoomedOut: boolean }) => void;
 };
 
 const collection = (features: RoadFeature[]): GeoData => ({ type: "FeatureCollection", features }) as GeoData;
@@ -42,11 +43,9 @@ const statusFilter = (statuses: string[]): ExpressionSpecification =>
   ["in", ["get", "status"], ["literal", statuses]];
 
 /**
- * Keeps the "roads" layers in sync with POST /segments/search for whatever the map is showing.
- * - Fetches once the camera stops (moveend, debounced), so a flyTo/fitBounds produces one request for the final view.
- * - Newer requests abort older ones; identical viewports are skipped.
- * - Re-adds the layers after a basemap switch (setStyle wipes custom sources and layers).
- * - Status filters are applied on the map (no refetch needed).
+ * Keeps the road layers in sync with POST /segments/search for the current view, once zoomed in
+ * past ROADS_MIN_ZOOM. Fetches when the camera stops (debounced); newer requests abort older ones.
+ * Re-adds the layers after a basemap switch (setStyle wipes custom sources and layers).
  */
 export function useRoadsViewport(map: MLMap | null, opts: Options) {
   const optsRef = useRef(opts);
@@ -54,11 +53,10 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
     optsRef.current = opts;
   });
 
-  // Load + draw roads.
   useEffect(() => {
     if (!map) return;
     if (!API_BASE_URL) {
-      console.warn("NEXT_PUBLIC_API_BASE_URL is not set; logging roads will not load.");
+      optsRef.current.onError?.("Road data isn't connected yet");
       return;
     }
 
@@ -69,10 +67,10 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
     let data: RoadsCollection = EMPTY;
     let failing = false;
 
-    const show = (next: RoadsCollection, truncated = false) => {
+    const show = (next: RoadsCollection, state: { truncated: boolean; zoomedOut: boolean }) => {
       data = next;
       map.getSource<GeoJSONSource>("roads")?.setData(next as GeoData);
-      optsRef.current.onLoaded?.(next.features, truncated);
+      optsRef.current.onLoaded?.(next.features, state);
     };
 
     const ensureLayers = () => {
@@ -84,9 +82,9 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
 
       const filter = statusFilter(o.statuses);
       map.addLayer({ id: "roads-casing", type: "line", source: "roads", layout: ROUND, filter,
-        paint: { "line-color": o.casing, "line-opacity": 0.9, "line-width": widthBy(2.5, 7) } });
-      map.addLayer({ id: ROADS_LAYER, type: "line", source: "roads", layout: ROUND, filter,
-        paint: { "line-color": statusColor, "line-width": widthBy(1.2, 3.8) } });
+        paint: { "line-color": o.casing, "line-opacity": 0.9, "line-width": widthBy(3, 7) } });
+      map.addLayer({ id: "roads-line", type: "line", source: "roads", layout: ROUND, filter,
+        paint: { "line-color": statusColor, "line-width": widthBy(1.5, 3.8) } });
       map.addLayer({ id: "nearest-line", type: "line", source: "nearest", layout: ROUND,
         paint: { "line-color": HIGHLIGHT, "line-opacity": 0.35, "line-width": widthBy(7, 13) } });
       map.addLayer({ id: "selected-casing", type: "line", source: "selected", layout: ROUND,
@@ -96,11 +94,11 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
     };
 
     const load = async () => {
-      if (map.getZoom() < MIN_ZOOM) {
+      if (map.getZoom() < ROADS_MIN_ZOOM) {
         controller?.abort();
         inflightKey = "";
         loadedKey = "";
-        show(EMPTY, true);
+        show(EMPTY, { truncated: false, zoomedOut: true });
         return;
       }
       const b = map.getBounds();
@@ -117,10 +115,10 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
         if (ctrl.signal.aborted) return;
         loadedKey = key;
         failing = false;
-        show(roads, roads.truncated);
+        show(roads, { truncated: roads.truncated, zoomedOut: false });
       } catch (err) {
         if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-        if (!failing) optsRef.current.onError?.("Couldn’t load logging roads");
+        if (!failing) optsRef.current.onError?.("Couldn’t reach the road server");
         failing = true;
       } finally {
         if (controller === ctrl) inflightKey = "";
@@ -153,9 +151,9 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
   // Status filter changes: just re-filter what's already on the map.
   const statusKey = opts.statuses.join(",");
   useEffect(() => {
-    if (!map?.getLayer(ROADS_LAYER)) return;
+    if (!map?.getLayer("roads-line")) return;
     const filter = statusFilter(optsRef.current.statuses);
-    map.setFilter(ROADS_LAYER, filter);
+    map.setFilter("roads-line", filter);
     map.setFilter("roads-casing", filter);
   }, [map, statusKey]);
 

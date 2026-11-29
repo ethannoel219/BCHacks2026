@@ -4,21 +4,30 @@ import { useEffect, useRef, useState } from "react";
 import type { Map as MLMap, Marker, LngLatLike, LngLatBoundsLike } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
-  MAP_STYLES, MAPTILER_KEY, OTHER_COLOR, STATUS_COLORS, STATUS_LABELS, styleUrl, type MapStyleKey,
+  MAP_STYLES, MAPTILER_KEY, OTHER_COLOR, STATUS_COLORS, STATUS_LABELS, previewUrl, styleUrl, type MapStyleKey,
 } from "@/lib/mapStyles";
 import type { Place } from "@/lib/geocoding";
-import { fetchNearestRoads, type RoadFeature } from "@/lib/roads";
-import { ROADS_LAYER, useRoadsViewport } from "@/hooks/useRoadsViewport";
+import { fetchNearestRoads, RoadsNotConfiguredError, type RoadFeature } from "@/lib/roads";
+import { ROAD_LAYERS, ROADS_MIN_ZOOM, useRoadsViewport } from "@/hooks/useRoadsViewport";
 import PlaceSearch, { COORDS_PLACE_ID } from "@/components/PlaceSearch";
 import RoadDetails from "@/components/RoadDetails";
+import { SPLASH_SETTLE_MS } from "@/components/Splash";
 import { Icon, fmtDistance } from "@/components/ui";
 
 type Pin = { lng: number; lat: number };
 
 const KELOWNA: LngLatLike = [-119.475, 49.885];
-const HOLD_MS = 500;
+const HOLD_MS = 550;
 const MOVE_TOLERANCE_PX = 8;
 const ALL_STATUSES = ["ACTIVE", "PENDING", "RETIRED"];
+
+const PIN_SVG =
+  '<svg class="pin-svg" width="30" height="39" viewBox="0 0 30 39" aria-hidden="true">' +
+  '<ellipse class="pin-shadow" cx="15" cy="37.6" rx="5" ry="1.4"/>' +
+  '<g class="pin-body">' +
+  '<path d="M15 1.5C7.6 1.5 1.5 7.4 1.5 14.7c0 9.6 11.4 20.3 12.6 21.4a1.3 1.3 0 0 0 1.8 0c1.2-1.1 12.6-11.8 12.6-21.4C28.5 7.4 22.4 1.5 15 1.5z" fill="#E5484D" stroke="#FFFFFF" stroke-width="2"/>' +
+  '<circle cx="15" cy="14.6" r="4.6" fill="#FFFFFF"/>' +
+  "</g></svg>";
 
 /** Every [lng, lat] in a road (LineString or MultiLineString). */
 function coordsOf(f: RoadFeature): number[][] {
@@ -41,16 +50,17 @@ export default function RouteMap() {
   const searchMarkerRef = useRef<Marker | null>(null);
   const placePinRef = useRef<(lng: number, lat: number) => void>(() => {});
   const [map, setMap] = useState<MLMap | null>(null);
-  const [styleKey, setStyleKey] = useState<MapStyleKey>("terrain");
-  const [layersOpen, setLayersOpen] = useState(false);
+  const [styleKey, setStyleKey] = useState<MapStyleKey>("dark");
+  const [menu, setMenu] = useState<"style" | "roads" | null>(null);
   const [pin, setPin] = useState<Pin | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const [statuses, setStatuses] = useState<string[]>(ALL_STATUSES);
   const [visibleRoads, setVisibleRoads] = useState<RoadFeature[]>([]);
-  const [truncated, setTruncated] = useState(false);
+  const [roadsHint, setRoadsHint] = useState<string | null>(null);
   const [nearest, setNearest] = useState<RoadFeature[]>([]);
   const [finding, setFinding] = useState(false);
+  const [nearestError, setNearestError] = useState<string | null>(null);
   const [selected, setSelected] = useState<RoadFeature | null>(null);
   const [sheetOpen, setSheetOpen] = useState(true);
 
@@ -72,11 +82,17 @@ export default function RouteMap() {
     nearest,
     selected,
     onError: flash,
-    onLoaded: (roads, cut) => {
+    onLoaded: (roads, { truncated, zoomedOut }) => {
       setVisibleRoads(roads);
-      setTruncated(cut);
+      setRoadsHint(zoomedOut ? "Zoom in to see logging roads" : truncated ? "Zoom in for more roads" : null);
     },
   });
+
+  // Fetch the style previews up front so the picker never opens on empty boxes.
+  useEffect(() => {
+    if (!MAPTILER_KEY) return;
+    for (const k of Object.keys(MAP_STYLES) as MapStyleKey[]) new Image().src = previewUrl(k);
+  }, []);
 
   // Whole UI follows the map: light panels on Terrain/Light, dark on Dark.
   useEffect(() => {
@@ -86,26 +102,36 @@ export default function RouteMap() {
   }, [theme.ui]);
 
   /** Zoom so `bounds` sits in the part of the map not covered by the search bar and sheet. */
-  function fitVisible(bounds: LngLatBoundsLike, maxZoom = 14) {
+  function fitVisible(bounds: LngLatBoundsLike, maxZoom = 14, focus?: Pin) {
+    const map = mapRef.current;
+    if (!map) return;
     const h = containerRef.current?.clientHeight ?? 800;
-    mapRef.current?.fitBounds(bounds, {
-      padding: { top: 150, right: 56, bottom: Math.round(h * 0.45), left: 40 },
-      maxZoom,
-      duration: 900,
-    });
+    const padding = { top: 150, right: 56, bottom: Math.round(h * 0.45), left: 40 };
+    const camera = map.cameraForBounds(bounds, { padding, maxZoom });
+    // Long roads would zoom out past where roads load; stay in and centre on the pin instead.
+    if (focus && camera?.zoom != null && camera.zoom < ROADS_MIN_ZOOM) {
+      map.easeTo({ center: [focus.lng, focus.lat], zoom: ROADS_MIN_ZOOM + 0.5, padding, duration: 900 });
+      return;
+    }
+    map.fitBounds(bounds, { padding, maxZoom, duration: 900 });
   }
 
   async function findNearest(p: Pin) {
     setSelected(null);
     setNearest([]);
+    setNearestError(null);
     setSheetOpen(true);
     setFinding(true);
     try {
       const roads = await fetchNearestRoads(p.lng, p.lat, { limit: 5, statuses: live.current.statuses });
       setNearest(roads);
-      if (roads.length) fitVisible(boundsOf(roads, p));
-    } catch {
-      flash("Couldn’t search for roads");
+      if (roads.length) fitVisible(boundsOf(roads, p), 14, p);
+    } catch (err) {
+      setNearestError(
+        err instanceof RoadsNotConfiguredError
+          ? "Road data isn't connected yet."
+          : "Couldn’t reach the road server.",
+      );
     } finally {
       setFinding(false);
     }
@@ -116,6 +142,7 @@ export default function RouteMap() {
     markerRef.current = null;
     setPin(null);
     setNearest([]);
+    setNearestError(null);
     setSelected(null);
   }
 
@@ -125,6 +152,10 @@ export default function RouteMap() {
     let map: MLMap | null = null;
 
     (async () => {
+      // Let the splash's compass finish drawing first; building the map at the same time makes it stutter.
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        await new Promise((r) => setTimeout(r, SPLASH_SETTLE_MS));
+      }
       const maplibregl = await import("maplibre-gl");
       if (cancelled || !containerRef.current) return;
       // The bundler can't serve MapLibre's worker from node_modules; postinstall copies it into public/.
@@ -132,10 +163,11 @@ export default function RouteMap() {
 
       const m = new maplibregl.Map({
         container: containerRef.current,
-        style: styleUrl("terrain"),
+        style: styleUrl("dark"),
         center: KELOWNA,
         zoom: 12,
-        attributionControl: { compact: true },
+        // MapTiler's terms require the credit; it's shown as a small line instead of the "i" button.
+        attributionControl: false,
         dragRotate: false,
       });
       m.touchZoomRotate.disableRotation();
@@ -149,7 +181,7 @@ export default function RouteMap() {
         if (!marker) {
           const el = document.createElement("div");
           el.className = "pin";
-          el.innerHTML = '<span class="pin-head"></span><span class="pin-stem"></span><span class="pin-shadow"></span>';
+          el.innerHTML = PIN_SVG;
           el.addEventListener("click", (ev) => {
             ev.stopPropagation();
             setSelected(null);
@@ -171,46 +203,68 @@ export default function RouteMap() {
       };
       placePinRef.current = placePin;
 
-      // Press and hold to drop a pin; any pan, zoom, or second finger cancels it.
+      // Press and hold to drop a pin. A ring fills while you hold; letting go, dragging,
+      // zooming, or a second finger cancels it. Pointer events on window catch a release
+      // anywhere, so a quick click can never turn into a pin.
+      const surface = m.getCanvasContainer();
+      const ring = document.createElement("div");
+      ring.className = "hold-ring";
       let holdTimer: number | undefined;
       let startX = 0;
       let startY = 0;
-      const cancelHold = () => window.clearTimeout(holdTimer);
-      const startHold = (x: number, y: number, lng: number, lat: number) => {
+      let pointers = 0;
+      const cancelHold = () => {
+        window.clearTimeout(holdTimer);
+        holdTimer = undefined;
+        ring.remove();
+      };
+      surface.addEventListener("pointerdown", (e) => {
+        pointers += 1;
+        if (pointers > 1 || !e.isPrimary || e.button !== 0) return cancelHold();
+        const rect = surface.getBoundingClientRect();
+        startX = e.clientX;
+        startY = e.clientY;
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        ring.style.left = `${x}px`;
+        ring.style.top = `${y}px`;
+        surface.appendChild(ring);
+        holdTimer = window.setTimeout(() => {
+          ring.remove();
+          const at = m.unproject([x, y]);
+          placePin(at.lng, at.lat);
+        }, HOLD_MS);
+      });
+      const onMove = (e: PointerEvent) => {
+        if (holdTimer && Math.hypot(e.clientX - startX, e.clientY - startY) > MOVE_TOLERANCE_PX) cancelHold();
+      };
+      const onUp = () => {
+        pointers = Math.max(0, pointers - 1);
         cancelHold();
-        startX = x;
-        startY = y;
-        holdTimer = window.setTimeout(() => placePin(lng, lat), HOLD_MS);
       };
-      const moveHold = (x: number, y: number) => {
-        if (Math.hypot(x - startX, y - startY) > MOVE_TOLERANCE_PX) cancelHold();
-      };
-
-      m.on("mousedown", (e) => {
-        if (e.originalEvent.button === 0) startHold(e.point.x, e.point.y, e.lngLat.lng, e.lngLat.lat);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      for (const ev of ["dragstart", "zoomstart", "rotatestart", "pitchstart"] as const) m.on(ev, cancelHold);
+      m.once("remove", () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
       });
-      m.on("mousemove", (e) => moveHold(e.point.x, e.point.y));
-      m.on("touchstart", (e) => {
-        if (e.originalEvent.touches.length === 1) startHold(e.point.x, e.point.y, e.lngLat.lng, e.lngLat.lat);
-        else cancelHold();
-      });
-      m.on("touchmove", (e) => moveHold(e.point.x, e.point.y));
-      for (const ev of ["mouseup", "touchend", "touchcancel", "zoomstart", "rotatestart", "pitchstart"] as const) {
-        m.on(ev, cancelHold);
-      }
 
       // Tap a road to open its details. (Skipped right after a hold, which ends in a click too.)
       m.on("click", (e) => {
-        setLayersOpen(false);
+        setMenu(null);
         if (justDropped) {
           justDropped = false;
           return;
         }
-        if (!m.getLayer(ROADS_LAYER)) return;
+        const layers = ROAD_LAYERS.filter((l) => m.getLayer(l));
+        if (!layers.length) return;
         const r = 12; // generous hit box so thin lines are easy to tap
         const hit = m.queryRenderedFeatures(
           [[e.point.x - r, e.point.y - r], [e.point.x + r, e.point.y + r]],
-          { layers: [ROADS_LAYER] },
+          { layers },
         )[0];
         if (!hit) return;
         // Map hits are clipped tile copies; use the full road we loaded.
@@ -221,8 +275,10 @@ export default function RouteMap() {
           setSheetOpen(true);
         }
       });
-      m.on("mouseenter", ROADS_LAYER, () => { m.getCanvas().style.cursor = "pointer"; });
-      m.on("mouseleave", ROADS_LAYER, () => { m.getCanvas().style.cursor = ""; });
+      for (const layer of ROAD_LAYERS) {
+        m.on("mouseenter", layer, () => { m.getCanvas().style.cursor = "pointer"; });
+        m.on("mouseleave", layer, () => { m.getCanvas().style.cursor = ""; });
+      }
     })();
 
     return () => {
@@ -237,7 +293,7 @@ export default function RouteMap() {
   }, []);
 
   function changeStyle(key: MapStyleKey) {
-    setLayersOpen(false);
+    setMenu(null);
     if (key === styleKey) return;
     setStyleKey(key);
     // diff:false forces a full reload so "style.load" fires and the road layers are re-added.
@@ -333,35 +389,28 @@ export default function RouteMap() {
           </svg>
           Rerouted
         </div>
+        <div className="top-actions">
+          <button
+            className={`top-btn ${menu === "roads" ? "on" : ""}`} type="button" aria-label="Road types"
+            aria-expanded={menu === "roads"} onClick={() => setMenu((v) => (v === "roads" ? null : "roads"))}
+          >
+            <Icon name="road" size={18} />
+            {statuses.length < ALL_STATUSES.length && <span className="top-badge" aria-hidden="true" />}
+          </button>
+          <button
+            className={`top-btn ${menu === "style" ? "on" : ""}`} type="button" aria-label="Map style"
+            aria-expanded={menu === "style"} onClick={() => setMenu((v) => (v === "style" ? null : "style"))}
+          >
+            <Icon name="layers" size={18} />
+          </button>
+        </div>
       </header>
 
       <PlaceSearch getProximity={getProximity} onSelect={goToPlace} onClear={clearSearchMarker} />
 
-      <div className="chips" role="group" aria-label="Show roads">
-        {ALL_STATUSES.map((s) => (
-          <button
-            key={s}
-            type="button"
-            className={`chip ${statuses.includes(s) ? "on" : ""}`}
-            aria-pressed={statuses.includes(s)}
-            onClick={() => toggleStatus(s)}
-          >
-            <span className="dot" style={{ background: STATUS_COLORS[s] }} />
-            {STATUS_LABELS[s]}
-          </button>
-        ))}
-        {truncated && <span className="hint">Zoom in for all roads</span>}
-      </div>
+      {roadsHint && <span className="hint">{roadsHint}</span>}
 
       <div className="controls">
-        <div className="ctl-group">
-          <button
-            className={`ctl ${layersOpen ? "on" : ""}`} type="button" aria-label="Map style"
-            aria-expanded={layersOpen} onClick={() => setLayersOpen((v) => !v)}
-          >
-            <Icon name="layers" size={16} />
-          </button>
-        </div>
         <div className="ctl-group">
           <button className="ctl" type="button" aria-label="Zoom in" onClick={() => mapRef.current?.zoomIn()}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
@@ -377,8 +426,27 @@ export default function RouteMap() {
         </div>
       </div>
 
-      {layersOpen && (
-        <div className="layer-menu" role="radiogroup" aria-label="Map style">
+      {menu === "roads" && (
+        <div className="top-menu road-menu" role="group" aria-label="Road types">
+          <p className="menu-title">Road types</p>
+          {ALL_STATUSES.map((s) => (
+            <button
+              key={s}
+              type="button"
+              className={`road-toggle ${statuses.includes(s) ? "on" : ""}`}
+              aria-pressed={statuses.includes(s)}
+              onClick={() => toggleStatus(s)}
+            >
+              <span className="dot" style={{ background: STATUS_COLORS[s] }} />
+              <span className="road-toggle-label">{STATUS_LABELS[s]}</span>
+              <span className="check" aria-hidden="true">{statuses.includes(s) ? "✓" : ""}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {menu === "style" && (
+        <div className="top-menu layer-menu" role="radiogroup" aria-label="Map style">
           {(Object.keys(MAP_STYLES) as MapStyleKey[]).map((k) => (
             <button
               key={k}
@@ -388,7 +456,7 @@ export default function RouteMap() {
               className={`layer ${k === styleKey ? "on" : ""}`}
               onClick={() => changeStyle(k)}
             >
-              <span className={`swatch swatch-${k}`} />
+              <span className="swatch" style={{ backgroundImage: `url(${previewUrl(k)})` }} />
               {MAP_STYLES[k].label}
             </button>
           ))}
@@ -418,7 +486,15 @@ export default function RouteMap() {
               </div>
               <p className="sub">{pin.lat.toFixed(5)}, {pin.lng.toFixed(5)} · Hold anywhere to move the pin.</p>
               {finding && <p className="sub finding">Finding closest roads…</p>}
-              {!finding && nearest.length === 0 && <p className="sub finding">No logging roads within 50 km.</p>}
+              {!finding && nearestError && (
+                <div className="finding sheet-error">
+                  <p className="sub">{nearestError}</p>
+                  <button className="retry" type="button" onClick={() => void findNearest(pin)}>Try again</button>
+                </div>
+              )}
+              {!finding && !nearestError && nearest.length === 0 && (
+                <p className="sub finding">No logging roads within 50 km.</p>
+              )}
               <ol className="results">
                 {nearest.map((f) => {
                   const st = String(f.properties.status ?? "");
@@ -444,6 +520,11 @@ export default function RouteMap() {
           ) : null}
         </section>
       )}
+
+      <p className="credit">
+        <a href="https://www.maptiler.com/copyright/" target="_blank" rel="noreferrer">© MapTiler</a>{" "}
+        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a>
+      </p>
 
       {toast && <div className="toast" role="status">{toast}</div>}
     </>
