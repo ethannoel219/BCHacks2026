@@ -94,6 +94,9 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
     };
 
     const load = async () => {
+      // Until the map has a size its bounds are a single point; the resize listener retries.
+      const el = map.getContainer();
+      if (!el.clientWidth || !el.clientHeight) return;
       if (map.getZoom() < ROADS_MIN_ZOOM) {
         controller?.abort();
         inflightKey = "";
@@ -138,6 +141,7 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
 
     map.on("style.load", onStyleLoad);
     map.on("moveend", schedule);
+    map.on("resize", schedule);
     if (map.isStyleLoaded()) onStyleLoad();
 
     return () => {
@@ -145,6 +149,7 @@ export function useRoadsViewport(map: MLMap | null, opts: Options) {
       controller?.abort();
       map.off("style.load", onStyleLoad);
       map.off("moveend", schedule);
+      map.off("resize", schedule);
     };
   }, [map]);
 

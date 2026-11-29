@@ -120,7 +120,14 @@ export async function fetchRoads(
   bbox: BBox,
   signal: AbortSignal,
 ): Promise<RoadsCollection & { truncated: boolean }> {
-  const box = { min_lon: bbox[0], min_lat: bbox[1], max_lon: bbox[2], max_lat: bbox[3] };
+  // The backend rejects a box whose min isn't smaller than its max (a map with no size gives one).
+  const box = {
+    min_lon: Math.max(-180, bbox[0]), min_lat: Math.max(-90, bbox[1]),
+    max_lon: Math.min(180, bbox[2]), max_lat: Math.min(90, bbox[3]),
+  };
+  if (!(box.min_lon < box.max_lon && box.min_lat < box.max_lat)) {
+    return { type: "FeatureCollection", features: [], truncated: false };
+  }
   const first = await searchSegments({ bbox: box, limit: PAGE }, signal);
   const pages = Math.min(Math.ceil(first.total / PAGE), MAX_PAGES);
   const rest = await Promise.all(
