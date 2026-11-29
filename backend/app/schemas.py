@@ -3,6 +3,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, model_validator
 
+ # ---------- Roads ----------
 
 class BBox(BaseModel):
     min_lon: float = Field(ge=-180, le=180)
@@ -30,3 +31,23 @@ class SegmentSearch(BaseModel):
     include_geometry: bool = False                                        # add GeoJSON of the line
     limit: int = Field(default=100, ge=1, le=1000)
     offset: int = Field(default=0, ge=0)
+
+    # ---------- Routing ----------
+
+class LatLon(BaseModel):
+    """A point in decimal degrees, WGS84 (EPSG:4326)."""
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class RouteRequest(BaseModel):
+    start: LatLon
+    end: LatLon
+
+
+class RouteResponse(BaseModel):
+    found: bool
+    distance_m: Optional[float] = None
+    segment_ids: list[int] = Field(default_factory=list)   # OBJECTIDs of the segments used, in order
+    geometry: Optional[dict] = None                        # GeoJSON LineString / MultiLineString, [lon, lat]
+    message: Optional[str] = None
