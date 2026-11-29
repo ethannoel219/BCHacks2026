@@ -4,8 +4,6 @@ import asyncio
 import heapq
 import json
 import math
-import time
-from dataclasses import dataclass
 from typing import Any
 
 import asyncpg
@@ -31,31 +29,37 @@ _MIN_RESISTANCE: float = min(_STATUS_MULTIPLIERS.values())
 # Topology & snapping parameters
 _NODE_PRECISION: int = 6  # ~0.11m rounding key for shared junctions
 _MAX_SNAP_DISTANCE_M: float = 2_500.0
-_GRAPH_CACHE_TTL_S: float = 300.0  # Rebuild cached graph every 5 minutes
 
-# Matches the table segments.py queries (public.road_segments) so both routers
-# read the same data.
+# Area filter. Loading the whole table (every road in BC) on each request was far too
+# slow on Vercel serverless, where an in-memory cache rarely survives between calls.
+# Instead we only load roads inside a box around start and end, padded so the route
+# can wander off the straight line. If no path is found we retry once with a bigger box.
+_MAX_STRAIGHT_LINE_M: float = 150_000.0
+_PAD_ATTEMPTS: tuple[tuple[float, float], ...] = (
+    # (fraction of start-end distance, minimum padding in metres)
+    (0.3, 5_000.0),
+    (0.8, 15_000.0),
+)
+
 _ROUTES_TABLE: str = "public.road_segments"
 
 
-@dataclass(frozen=True)
 class _Edge:
-    to_node: tuple[float, float]
-    distance_m: float
-    resistance_cost: float
-    object_id: int
-    status: str
+    __slots__ = ("to_node", "distance_m", "resistance_cost", "object_id", "status")
 
-
-@dataclass
-class _RouteGraph:
-    built_at: float
-    adjacency: dict[tuple[float, float], list[_Edge]]
-    nodes: list[tuple[float, float]]
-
-
-_graph_cache: _RouteGraph | None = None
-_graph_lock = asyncio.Lock()
+    def __init__(
+        self,
+        to_node: tuple[float, float],
+        distance_m: float,
+        resistance_cost: float,
+        object_id: int,
+        status: str,
+    ) -> None:
+        self.to_node = to_node
+        self.distance_m = distance_m
+        self.resistance_cost = resistance_cost
+        self.object_id = object_id
+        self.status = status
 
 
 @router.post("", response_model=RouteResponse)
@@ -87,14 +91,54 @@ async def find_route(
             found=False, message="Invalid start or end latitude/longitude."
         )
 
-    graph = await _get_or_build_graph(pool)
-    if not graph.nodes:
+    straight_m = _haversine_m(start_lat, start_lon, end_lat, end_lon)
+    if straight_m > _MAX_STRAIGHT_LINE_M:
         return RouteResponse(
-            found=False, message="No logging route segments available in the graph."
+            found=False,
+            message=f"Start and end are too far apart (>{_MAX_STRAIGHT_LINE_M / 1000:.0f} km).",
         )
 
-    start_node, start_snap_m = _snap_to_nearest_node(graph.nodes, start_lat, start_lon)
-    end_node, end_snap_m = _snap_to_nearest_node(graph.nodes, end_lat, end_lon)
+    last_failure = "No logging route segments near those points."
+    for fraction, min_pad_m in _PAD_ATTEMPTS:
+        pad_m = max(min_pad_m, straight_m * fraction)
+        rows = await _load_route_segments_from_db(
+            pool, start_lat, start_lon, end_lat, end_lon, pad_m
+        )
+        if not rows:
+            continue
+
+        # Building the graph and running A* are CPU work; run them off the event loop so
+        # other requests (e.g. /segments/search) keep being served meanwhile.
+        result = await asyncio.to_thread(
+            _route_on_rows, rows, start_lat, start_lon, end_lat, end_lon
+        )
+        if result.found:
+            return result
+        last_failure = result.message or last_failure
+        # Only a disconnected network is worth retrying with a bigger box; a snap failure
+        # (point far from any road) won't be fixed by loading more roads further away.
+        if not (result.message or "").startswith("No connected path"):
+            return result
+
+    return RouteResponse(found=False, message=last_failure)
+
+
+def _route_on_rows(
+    rows: list[dict[str, Any]],
+    start_lat: float,
+    start_lon: float,
+    end_lat: float,
+    end_lon: float,
+) -> RouteResponse:
+    adjacency = _build_adjacency(rows)
+    if not adjacency:
+        return RouteResponse(
+            found=False, message="No logging route segments available near those points."
+        )
+    nodes = list(adjacency.keys())
+
+    start_node, start_snap_m = _snap_to_nearest_node(nodes, start_lat, start_lon)
+    end_node, end_snap_m = _snap_to_nearest_node(nodes, end_lat, end_lon)
 
     if start_node is None or start_snap_m > _MAX_SNAP_DISTANCE_M:
         return RouteResponse(
@@ -118,7 +162,7 @@ async def find_route(
         )
 
     path_nodes, path_edges, total_distance_m, total_resistance = _astar(
-        graph.adjacency, start_node, end_node
+        adjacency, start_node, end_node
     )
     if not path_nodes:
         return RouteResponse(
@@ -140,84 +184,76 @@ async def find_route(
         geometry={"type": "LineString", "coordinates": coordinates},
         message=(
             f"A* path found (resistance={total_resistance:.1f}, "
-            f"snap_start={start_snap_m:.0f}m, snap_end={end_snap_m:.0f}m)."
+            f"snap_start={start_snap_m:.0f}m, snap_end={end_snap_m:.0f}m, "
+            f"graph_nodes={len(nodes)})."
         ),
     )
 
 
-async def _get_or_build_graph(pool: asyncpg.Pool) -> _RouteGraph:
-    """Return a cached adjacency graph or build it once under an async lock."""
-    global _graph_cache
-    now = time.monotonic()
-    if _graph_cache is not None and (now - _graph_cache.built_at) < _GRAPH_CACHE_TTL_S:
-        return _graph_cache
+def _build_adjacency(
+    rows: list[dict[str, Any]],
+) -> dict[tuple[float, float], list[_Edge]]:
+    adjacency: dict[tuple[float, float], list[_Edge]] = {}
+    for row in rows:
+        object_id = int(row["objectid"])
+        status = _normalize_status(row.get("life_st_cd"))
+        multiplier = _STATUS_MULTIPLIERS.get(status, 2.0)
 
-    async with _graph_lock:
-        now = time.monotonic()
-        if (
-            _graph_cache is not None
-            and (now - _graph_cache.built_at) < _GRAPH_CACHE_TTL_S
-        ):
-            return _graph_cache
+        for line in _extract_lines_lon_lat(row.get("geojson")):
+            for i in range(len(line) - 1):
+                lon1, lat1 = line[i]
+                lon2, lat2 = line[i + 1]
+                n1 = _node_key(lon1, lat1)
+                n2 = _node_key(lon2, lat2)
+                if n1 == n2:
+                    continue
 
-        rows = await _load_route_segments_from_db(pool)
-        adjacency: dict[tuple[float, float], list[_Edge]] = {}
+                seg_dist_m = _haversine_m(n1[1], n1[0], n2[1], n2[0])
+                if seg_dist_m <= 0:
+                    continue
 
-        for row in rows:
-            object_id = int(row["objectid"])
-            status = _normalize_status(row.get("life_st_cd"))
-            multiplier = _STATUS_MULTIPLIERS.get(status, 2.0)
-
-            lines = _extract_lines_lon_lat(row.get("geojson"))
-            for line in lines:
-                for i in range(len(line) - 1):
-                    lon1, lat1 = line[i]
-                    lon2, lat2 = line[i + 1]
-                    n1 = _node_key(lon1, lat1)
-                    n2 = _node_key(lon2, lat2)
-                    if n1 == n2:
-                        continue
-
-                    seg_dist_m = _haversine_m(n1[1], n1[0], n2[1], n2[0])
-                    if seg_dist_m <= 0:
-                        continue
-
-                    cost = seg_dist_m * multiplier
-                    adjacency.setdefault(n1, []).append(
-                        _Edge(n2, seg_dist_m, cost, object_id, status)
-                    )
-                    adjacency.setdefault(n2, []).append(
-                        _Edge(n1, seg_dist_m, cost, object_id, status)
-                    )
-
-        _graph_cache = _RouteGraph(
-            built_at=time.monotonic(),
-            adjacency=adjacency,
-            nodes=list(adjacency.keys()),
-        )
-        return _graph_cache
+                cost = seg_dist_m * multiplier
+                adjacency.setdefault(n1, []).append(
+                    _Edge(n2, seg_dist_m, cost, object_id, status)
+                )
+                adjacency.setdefault(n2, []).append(
+                    _Edge(n1, seg_dist_m, cost, object_id, status)
+                )
+    return adjacency
 
 
-async def _load_route_segments_from_db(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+async def _load_route_segments_from_db(
+    pool: asyncpg.Pool,
+    start_lat: float,
+    start_lon: float,
+    end_lat: float,
+    end_lon: float,
+    pad_m: float,
+) -> list[dict[str, Any]]:
     """
-    Fetch logging routes from PostGIS with GEOM converted to WGS84 GeoJSON.
-    If GEOM is already SRID 4326, ST_Transform(..., 4326) is a no-op; if projected, it converts cleanly.
+    Fetch only the roads inside a padded box around start and end, as WGS84 GeoJSON.
+    Uses the same `GEOM && ST_MakeEnvelope(..., 4326)` filter as /segments/search, so the
+    GIST index on GEOM does the work instead of a full-table scan.
     """
+    mid_lat = (start_lat + end_lat) / 2.0
+    pad_lat = pad_m / 111_000.0
+    pad_lon = pad_m / (111_000.0 * max(math.cos(math.radians(mid_lat)), 0.01))
+    min_lon = max(-180.0, min(start_lon, end_lon) - pad_lon)
+    max_lon = min(180.0, max(start_lon, end_lon) + pad_lon)
+    min_lat = max(-90.0, min(start_lat, end_lat) - pad_lat)
+    max_lat = min(90.0, max(start_lat, end_lat) + pad_lat)
+
     query = f"""
         SELECT
             "OBJECTID" AS objectid,
             "LIFE_ST_CD" AS life_st_cd,
-            ST_AsGeoJSON(
-                CASE
-                    WHEN ST_SRID("GEOM") = 0 THEN ST_SetSRID("GEOM", 4326)
-                    ELSE ST_Transform("GEOM", 4326)
-                END
-            ) AS geojson
+            ST_AsGeoJSON("GEOM") AS geojson
         FROM {_ROUTES_TABLE}
         WHERE "GEOM" IS NOT NULL
+          AND "GEOM" && ST_MakeEnvelope($1::float8, $2::float8, $3::float8, $4::float8, 4326)
     """
     async with pool.acquire() as conn:
-        records = await conn.fetch(query)
+        records = await conn.fetch(query, min_lon, min_lat, max_lon, max_lat)
     return [dict(r) for r in records]
 
 
