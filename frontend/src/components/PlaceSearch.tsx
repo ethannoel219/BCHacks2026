@@ -22,7 +22,7 @@ export const COORDS_PLACE_ID = "coords";
  * "50.12, -119.4" (lat, lon) -> a Place at that point. If the first number can't be a
  * latitude, assume "lon, lat" was typed and swap. Returns null if it isn't coordinates.
  */
-function coordsPlace(text: string): Place | null {
+export function coordsPlace(text: string): Place | null {
   if (!/^\s*-?\d+(\.\d+)?\s*[,\s]\s*-?\d+(\.\d+)?\s*$/.test(text)) return null;
   let [lat, lon] = text.match(/-?\d+(\.\d+)?/g)!.map(Number);
   if (Math.abs(lat) > 90) [lat, lon] = [lon, lat];
