@@ -740,6 +740,11 @@ export default function RouteMap() {
                             {[STATUS_LABELS[st] ?? st, f.properties.file_type].filter(Boolean).join(" · ")}
                           </span>
                         </span>
+                        {f.properties.quality && (
+                          <span className="grade" title={f.properties.quality.summary}>
+                            {f.properties.quality.grade}
+                          </span>
+                        )}
                         {f.properties.distance_m != null && (
                           <span className="distance">{fmtDistance(f.properties.distance_m)}</span>
                         )}

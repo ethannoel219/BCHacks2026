@@ -200,6 +200,8 @@ button { font: inherit; color: inherit; }
 .rate button.on { color: var(--star); }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .reviews { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.review-actions { display: flex; gap: 8px; margin-top: 6px; }
+.btn.small { height: 26px; padding: 0 10px; font-size: 12px; }
 .review-top { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .reviews p { margin: 4px 0 0; font-size: 14px; }
 

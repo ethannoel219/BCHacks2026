@@ -1,12 +1,12 @@
 /**
- * Road reviews.
+ * Shared road reviews, stored in the backend (Supabase).
  *
- * TEMPORARY: the backend has no review endpoints yet, so reviews are saved in this
- * browser only (localStorage). When the backend adds e.g.
- *   GET  /segments/{object_id}/reviews
- *   POST /segments/{object_id}/reviews   { rating, comment, author }
- * replace the bodies of getReviews/postReview with fetch calls; nothing else changes.
+ * No login. Each browser gets one anonymous reviewer token, saved in
+ * localStorage. The backend allows one review per (road, token) —
+ * posting again edits your existing review. Confirm and flag are
+ * one per (review, token), and two flags hide a review.
  */
+import { API_BASE_URL } from "@/lib/roads";
 
 export type Review = {
   id: string;
@@ -15,47 +15,78 @@ export type Review = {
   comment: string;
   author: string;
   created_at: string; // ISO timestamp
+  confirm_count: number;
+  flag_count: number;
+  mine: boolean;
+  confirmed_by_me: boolean;
+  flagged_by_me: boolean;
 };
 
 export type ReviewSummary = { avg_rating: number | null; review_count: number; reviews: Review[] };
 
-const KEY = "rerouted.reviews.v1";
+const TOKEN_KEY = "rerouted.reviewer_token";
 
-function readAll(): Record<string, Review[]> {
+export function getReviewerToken(): string {
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string, Review[]>;
+    let token = localStorage.getItem(TOKEN_KEY);
+    if (!token) {
+      token = crypto.randomUUID();
+      localStorage.setItem(TOKEN_KEY, token);
+    }
+    return token;
   } catch {
-    return {};
+    return crypto.randomUUID();
   }
 }
 
-function summarize(reviews: Review[]): ReviewSummary {
-  const avg = reviews.length ? reviews.reduce((s, r) => s + r.rating, 0) / reviews.length : null;
-  return { avg_rating: avg, review_count: reviews.length, reviews };
+async function call(path: string, init?: RequestInit): Promise<unknown> {
+  if (!API_BASE_URL) throw new Error("Road data isn't connected yet.");
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) throw new Error(`Reviews request failed (${res.status})`);
+  return res.json();
 }
 
 export async function getReviews(roadId: string): Promise<ReviewSummary> {
-  return summarize(readAll()[roadId] ?? []);
+  try {
+    const token = getReviewerToken();
+    const data = (await call(
+      `/segments/${encodeURIComponent(roadId)}/reviews?reviewer_token=${encodeURIComponent(token)}`,
+    )) as ReviewSummary;
+    return data;
+  } catch {
+    return { avg_rating: null, review_count: 0, reviews: [] };
+  }
 }
 
 export async function postReview(
   roadId: string,
   input: { rating: number; comment: string; author: string },
 ): Promise<Review> {
-  const review: Review = {
-    id: crypto.randomUUID(),
-    road_id: roadId,
-    rating: input.rating,
-    comment: input.comment,
-    author: input.author || "Anonymous",
-    created_at: new Date().toISOString(),
-  };
-  const all = readAll();
-  all[roadId] = [review, ...(all[roadId] ?? [])];
-  try {
-    localStorage.setItem(KEY, JSON.stringify(all));
-  } catch {
-    // Storage blocked (private mode etc.): the review just won't persist.
-  }
-  return review;
+  const data = (await call(`/segments/${encodeURIComponent(roadId)}/reviews`, {
+    method: "POST",
+    body: JSON.stringify({
+      rating: input.rating,
+      comment: input.comment.trim(),
+      author: input.author.trim() || "Anonymous",
+      reviewer_token: getReviewerToken(),
+    }),
+  })) as Review;
+  return data;
+}
+
+export async function confirmReview(roadId: string, reviewId: string): Promise<void> {
+  await call(`/segments/${encodeURIComponent(roadId)}/reviews/${encodeURIComponent(reviewId)}/confirm`, {
+    method: "POST",
+    body: JSON.stringify({ reviewer_token: getReviewerToken() }),
+  });
+}
+
+export async function flagReview(roadId: string, reviewId: string): Promise<void> {
+  await call(`/segments/${encodeURIComponent(roadId)}/reviews/${encodeURIComponent(reviewId)}/flag`, {
+    method: "POST",
+    body: JSON.stringify({ reviewer_token: getReviewerToken() }),
+  });
 }
