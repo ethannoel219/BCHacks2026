@@ -15,7 +15,24 @@ type Props = {
   onClear?: () => void;
 };
 
+/** Id used for the "these are coordinates" result, so the map knows to find the closest road. */
+export const COORDS_PLACE_ID = "coords";
+
+/**
+ * "50.12, -119.4" (lat, lon) -> a Place at that point. If the first number can't be a
+ * latitude, assume "lon, lat" was typed and swap. Returns null if it isn't coordinates.
+ */
+function coordsPlace(text: string): Place | null {
+  if (!/^\s*-?\d+(\.\d+)?\s*[,\s]\s*-?\d+(\.\d+)?\s*$/.test(text)) return null;
+  let [lat, lon] = text.match(/-?\d+(\.\d+)?/g)!.map(Number);
+  if (Math.abs(lat) > 90) [lat, lon] = [lon, lat];
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  const name = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+  return { id: COORDS_PLACE_ID, name, label: `${name}, Find the closest road here`, center: [lon, lat] };
+}
+
 function subtitle(place: Place) {
+  if (place.id === COORDS_PLACE_ID) return "Find the closest road here";
   const rest = place.label.startsWith(`${place.name}, `) ? place.label.slice(place.name.length + 2) : place.label;
   return rest.replace(/,\s*Canada$/, "");
 }
@@ -57,7 +74,7 @@ export default function PlaceSearch({ getProximity, onSelect, onClear }: Props) 
 
   function choose(place: Place) {
     cancelPending();
-    setQuery(place.label);
+    setQuery(place.id === COORDS_PLACE_ID ? place.name : place.label);
     setOpen(false);
     setStatus("ready");
     onSelectRef.current(place);
@@ -65,6 +82,15 @@ export default function PlaceSearch({ getProximity, onSelect, onClear }: Props) 
 
   async function run(q: string) {
     abortRef.current?.abort();
+    const coords = coordsPlace(q);
+    if (coords) {
+      setResults([coords]);
+      setActive(0);
+      setStatus("ready");
+      if (selectOnLoadRef.current) choose(coords);
+      selectOnLoadRef.current = false;
+      return;
+    }
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setStatus("loading");
@@ -177,7 +203,7 @@ export default function PlaceSearch({ getProximity, onSelect, onClear }: Props) 
           onChange={handleChange}
           onFocus={() => setOpen(true)}
           onKeyDown={handleKeyDown}
-          placeholder="Search places in BC"
+          placeholder="Search places or lat, lon"
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
