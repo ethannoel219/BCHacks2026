@@ -181,10 +181,10 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     if args.database_url:
-        from ..app.db import make_engine
+        from ..app.database import make_engine
         engine = make_engine(args.database_url)
     else:
-        from ..app.db import engine
+        from ..app.database import engine
 
     ensure_schema(engine)
     log.info("PostGIS extension and `roads` table are ready")

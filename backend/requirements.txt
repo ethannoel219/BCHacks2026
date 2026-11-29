@@ -1,12 +1,4 @@
 fastapi
-uvicorn[standard]
-sqlalchemy
-geoalchemy2
-psycopg[binary]
-geopandas
-shapely
-rasterio
-pyproj
-pydantic-settings
-pytest
-httpx
+asyncpg
+pydantic>=2
+python-dotenv
